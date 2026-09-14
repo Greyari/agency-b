@@ -1,0 +1,62 @@
+# Quality gate for the Agency API: dependency advisories, formatting, and the test suite.
+#
+# Runs on pull requests, and deploy.yml calls it before every deploy, so nothing reaches Azure
+# without passing it. It does not also run on push to production: deploy.yml already calls it
+# there, and running it twice buys nothing.
+#
+# Cheapest check first, so a formatting slip fails in seconds instead of after the suite.
+
+name: Quality
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Audit, Pint, tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_sqlite, sqlite3, mbstring, intl, gd, bcmath, zip
+          coverage: none
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-
+
+      - run: composer install --no-interaction --prefer-dist --no-progress
+
+      # Reads composer.lock against the advisory database without booting the framework.
+      - name: Audit dependencies
+        run: composer audit
+
+      - name: Format (Pint)
+        run: ./vendor/bin/pint --test
+
+      # Passport signing keys are never in the repository (.gitignore and .dockerignore both
+      # filter them), so the runner makes a throwaway pair. Without one almost every test fails
+      # with "Key file permissions are not correct".
+      - name: Prepare test environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan passport:keys --force
+          chmod 600 storage/oauth-private.key storage/oauth-public.key
+
+      # SQLite in memory (phpunit.xml). PostgreSQL-specific behaviour is not covered here.
+      - name: Unit + Feature
+        run: php artisan test

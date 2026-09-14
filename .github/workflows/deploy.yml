@@ -1,0 +1,128 @@
+# Deploy the Agency API to Azure App Service (Linux, container).
+#
+# No migration step here: psq-bt-apps is not reachable from GitHub's runners. Migrations run
+# from the container entrypoint (RUN_MIGRATIONS=1), which is safe only while the app runs a
+# single instance, because Laravel does not lock the migrations table.
+#
+# A failed migration is loud: the entrypoint runs under `set -e`, the container exits, the new
+# build never answers, and the health gate below fails the job.
+#
+# Authentication is OIDC federation: app registration gha-agency-backend-laravel, holding
+# AcrPush on acrbtapps and Website Contributor on this one web app. No credential is stored.
+
+name: Deploy to Azure
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-agency-api
+  cancel-in-progress: false
+
+env:
+  REGISTRY: acrbtapps.azurecr.io
+  IMAGE: agency-api
+  RESOURCE_GROUP: rg-init-bt-apps
+  APP_NAME: as-api-agency-bt-apps
+  # Through the Static Web Apps origin, never the App Service hostname: the linked backend
+  # answers 400 to anything that bypasses the proxy, so a direct probe could never pass.
+  HEALTH_URL: https://ashy-river-0ddc1fa00.5.azurestaticapps.net/api/v1/health
+
+jobs:
+  quality:
+    uses: ./.github/workflows/quality.yml
+    permissions:
+      contents: read
+
+  deploy:
+    needs: quality
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC; azure/login fails without it
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Authenticate Docker to the registry
+        run: az acr login --name acrbtapps
+
+      # Tagged with the commit, never `latest`: a restart re-pulls the configured tag, and a
+      # moving tag would change what runs without a deploy. `production` is a pointer for humans.
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg APP_BUILD_SHA=${{ github.sha }} \
+            --tag $REGISTRY/$IMAGE:${{ github.sha }} \
+            --tag $REGISTRY/$IMAGE:production \
+            .
+
+      - name: Push image
+        run: |
+          docker push $REGISTRY/$IMAGE:${{ github.sha }}
+          docker push $REGISTRY/$IMAGE:production
+
+      # A no-op when the app already runs. It matters for an app stopped to free plan memory
+      # until its first deploy.
+      - name: Make sure the app is started
+        run: az webapp start --resource-group $RESOURCE_GROUP --name $APP_NAME
+
+      - name: Point the app at the new image
+        run: |
+          az webapp config container set \
+            --resource-group $RESOURCE_GROUP \
+            --name $APP_NAME \
+            --container-image-name $REGISTRY/$IMAGE:${{ github.sha }} \
+            --output none
+
+      # The command above returns before the new container serves, so poll. /api/v1/health
+      # queries the database and returns the commit the image was built from. That proves two
+      # things /up cannot: php-fpm reaches the database, and the container answering is the NEW
+      # one, not the old one still serving during the swap.
+      - name: Wait for the new build to answer
+        run: |
+          for i in $(seq 1 45); do
+            body=$(curl -s --max-time 20 "$HEALTH_URL" || true)
+            if printf '%s' "$body" | grep -q "\"build\":\"$GITHUB_SHA\"" \
+              && printf '%s' "$body" | grep -q '"status":"ok"'; then
+              echo "Healthy after roughly $((i * 10))s: $body"
+              exit 0
+            fi
+            echo "attempt $i: $(printf '%s' "$body" | head -c 160)"
+            sleep 10
+          done
+          echo "::error::The new build did not report healthy within 7.5 minutes."
+          echo "::error::Read the container log: az webapp log tail -g $RESOURCE_GROUP -n $APP_NAME"
+          exit 1
+
+      # Only now: a health check on a container that cannot answer /up yet (the placeholder, or
+      # a first boot still migrating) gets the instance recycled.
+      - name: Enable the platform health check
+        run: |
+          az webapp config set \
+            --resource-group $RESOURCE_GROUP \
+            --name $APP_NAME \
+            --health-check-path /up \
+            --output none
+
+      # No automatic rollback on purpose. When the gate fails the migration has usually run
+      # already, and the old image on the new schema is often worse than the failure. Read the
+      # log first, then roll back by hand:
+      #
+      #   az webapp config container set -g rg-init-bt-apps -n as-api-agency-bt-apps \
+      #     --container-image-name acrbtapps.azurecr.io/agency-api:<previous-sha>
+      - name: Deployment summary
+        if: always()
+        run: |
+          echo "### $APP_NAME" >> $GITHUB_STEP_SUMMARY
+          echo "- image: \`$IMAGE:${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- result: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY

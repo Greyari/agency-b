@@ -42,5 +42,4 @@ return [
         'refresh_ttl_days' => (int) env('PASSPORT_REFRESH_TTL_DAYS', 7),
     ],
 
-
 ];

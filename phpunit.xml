@@ -32,5 +32,8 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <env name="SEED_USER_PASSWORD" value="Testing@12345"/>
+        <env name="TRUSTED_PROXIES" value="*"/>
+        <env name="APP_BUILD_SHA" value="test-build"/>
     </php>
 </phpunit>

@@ -17,6 +17,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Build
+    |--------------------------------------------------------------------------
+    |
+    | The git commit the running image was built from, baked in by the Dockerfile
+    | (APP_BUILD_SHA). GET /api/v1/health returns it so the deploy workflow waits
+    | for the new container instead of accepting the one it replaces.
+    |
+    */
+
+    'build' => env('APP_BUILD_SHA'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Application Environment
     |--------------------------------------------------------------------------
     |

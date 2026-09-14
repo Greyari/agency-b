@@ -1,4 +1,5 @@
 .git
+.github
 .env
 .env.*
 vendor
@@ -8,8 +9,17 @@ storage/framework/cache/*
 storage/framework/sessions/*
 storage/framework/views/*
 storage/app/public/*
+# Files uploaded on a developer's machine never ride along in an image.
+storage/app/private/*
+# Passport signing keys never belong in the build context: COPY . . would bake a developer's
+# oauth-private.key into the image, and anyone able to pull it could sign a token for any user.
+# Keys are supplied at runtime through PASSPORT_PRIVATE_KEY / PASSPORT_PUBLIC_KEY.
+storage/*.key
+*.key
+*.pem
 tests
 .phpunit.cache
+.phpunit.result.cache
 Dockerfile
 docker-compose*.yml
 bootstrap/cache/*

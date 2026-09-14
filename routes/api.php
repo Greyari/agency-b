@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AgencyVesselController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\DashboardController;
+use App\Http\Controllers\Api\HealthController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\PortCallController;
 use App\Http\Controllers\Api\ReportController;
@@ -23,6 +24,10 @@ use Illuminate\Support\Facades\Route;
 */
 
 Route::prefix('v1')->group(function () {
+
+    // Deploy gate and uptime probe: proves the database answers and names the build that
+    // answered. Public on purpose — see HealthController.
+    Route::get('health', HealthController::class)->middleware('throttle:60,1');
 
     Route::prefix('auth')->group(function () {
         Route::post('login', [AuthController::class, 'login'])->middleware('throttle:20,1');
