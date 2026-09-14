@@ -28,13 +28,19 @@ class VerifyPassportKeysTest extends TestCase
         $this->artisan('passport:verify-keys')->assertFailed();
     }
 
-    public function test_it_accepts_the_key_pair_on_disk(): void
+    public function test_it_accepts_a_matching_key_pair_supplied_through_the_environment(): void
     {
-        config(['passport.private_key' => null, 'passport.public_key' => null]);
-
         if (! is_file(Passport::keyPath('oauth-private.key'))) {
             $this->markTestSkipped('No Passport key pair on disk; run php artisan passport:keys.');
         }
+
+        // Through config, the way Azure supplies the keys. Pointing the command at the files
+        // instead would also test their ownership: on a CI runner a www-data user exists and
+        // cannot read the runner's mode-600 keys, which the command rightly refuses.
+        config([
+            'passport.private_key' => file_get_contents(Passport::keyPath('oauth-private.key')),
+            'passport.public_key' => file_get_contents(Passport::keyPath('oauth-public.key')),
+        ]);
 
         $this->artisan('passport:verify-keys')->assertSuccessful();
     }
