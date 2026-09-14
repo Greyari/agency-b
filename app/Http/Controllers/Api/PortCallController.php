@@ -1,0 +1,178 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\AgencyVessel;
+use App\Models\FollowUp;
+use App\Models\PortCall;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Validation\Rule;
+
+/**
+ * The port-call board: enquiry → ongoing → departed (or lost). Vessels are
+ * find-or-created locally by name at entry; clients are local (self-contained).
+ */
+class PortCallController extends Controller
+{
+    public function index(Request $request): JsonResponse
+    {
+        $query = PortCall::query()->with(['vessel:id,name,flag,grt', 'followUps', 'invoices:id,port_call_id,invoice_number,type,currency,status,total']);
+
+        if ($status = $request->input('status')) {
+            $query->where('status', $status);
+        }
+
+        if ($search = $request->input('search')) {
+            $query->where(fn ($q) => $q
+                ->whereLike('vessel_name', "%{$search}%")
+                ->orWhereLike('owner_name', "%{$search}%")
+                ->orWhereLike('superintendent', "%{$search}%"));
+        }
+
+        return response()->json(
+            $query->orderByRaw('eta DESC NULLS LAST')
+                ->paginate(min($request->integer('perPage', 25), 200))
+        );
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        $data = $this->validatePayload($request);
+
+        $vessel = $this->findOrCreateVessel(
+            trim($data['vessel_name']),
+            $request->input('flag') ?: null,
+            $request->input('grt') ?: null,
+        );
+
+        $call = PortCall::create([...$data, 'agency_vessel_id' => $vessel->id]);
+        $call->created_by = $request->user()?->name;
+        $call->save();
+
+        return response()->json(['data' => $call->load('vessel:id,name,flag,grt')], 201);
+    }
+
+    /**
+     * Find-or-create the local vessel by case-insensitive name. Race-safe
+     * against the agency_vessels_name_unique functional index: on a concurrent
+     * insert we re-read the row the other request created.
+     */
+    private function findOrCreateVessel(string $name, ?string $flag, ?string $grt): AgencyVessel
+    {
+        $find = fn () => AgencyVessel::whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->first();
+
+        if ($existing = $find()) {
+            return $existing;
+        }
+
+        try {
+            return AgencyVessel::create(['name' => $name, 'flag' => $flag, 'grt' => $grt]);
+        } catch (UniqueConstraintViolationException) {
+            return $find() ?? throw new \RuntimeException('Vessel lookup failed after unique violation.');
+        }
+    }
+
+    public function update(Request $request, PortCall $portCall): JsonResponse
+    {
+        $data = $this->validatePayload($request, forUpdate: true);
+        unset($data['vessel_name']); // vessel is fixed once created; rename via vessels page
+
+        $portCall->updated_by = $request->user()?->name;
+        $portCall->update($data);
+
+        return response()->json(['data' => $portCall->fresh(['vessel:id,name,flag,grt', 'followUps'])]);
+    }
+
+    /**
+     * POST /api/v1/port-calls/{portCall}/status — { status } lifecycle move.
+     */
+    public function setStatus(Request $request, PortCall $portCall): JsonResponse
+    {
+        $data = $request->validate(['status' => ['required', Rule::in(PortCall::STATUSES)]]);
+
+        $portCall->updated_by = $request->user()?->name;
+        $portCall->update(['status' => $data['status']]);
+
+        return response()->json(['data' => $portCall->fresh()]);
+    }
+
+    /**
+     * POST /api/v1/port-calls/{portCall}/follow-ups — { date, note }.
+     */
+    public function addFollowUp(Request $request, PortCall $portCall): JsonResponse
+    {
+        $data = $request->validate([
+            'date' => ['required', 'date'],
+            'note' => ['required', 'string'],
+        ]);
+
+        $followUp = new FollowUp([
+            'port_call_id' => $portCall->id,
+            'follow_up_date' => $data['date'],
+            'note' => $data['note'],
+        ]);
+        $followUp->created_by = $request->user()?->name;
+        $followUp->save();
+
+        return response()->json(['data' => $portCall->fresh('followUps')], 201);
+    }
+
+    public function destroy(PortCall $portCall): Response
+    {
+        $portCall->delete();
+
+        return response()->noContent();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function validatePayload(Request $request, bool $forUpdate = false): array
+    {
+        $blank = fn ($v) => ($v === '' ? null : $v);
+
+        $merge = [
+            'vessel_name' => $request->input('vesselName'),
+            'owner_id' => $blank($request->input('ownerId')),
+            'owner_name' => $blank($request->input('ownerName')),
+            'eta' => $blank($request->input('eta')),
+            'etd' => $blank($request->input('etd')),
+            'location' => $blank($request->input('location')),
+            'superintendent' => $blank($request->input('superintendent')),
+            'pic_internal' => $blank($request->input('picInternal')),
+            'notes' => $blank($request->input('notes')),
+        ];
+
+        $rules = [
+            'vessel_name' => ['required', 'string', 'max:255'],
+            'owner_id' => ['nullable', 'uuid', 'exists:clients,id'],
+            'owner_name' => ['nullable', 'string', 'max:255'],
+            'eta' => ['nullable', 'date'],
+            'etd' => array_filter([
+                'nullable', 'date',
+                // Departure may not precede arrival (only when both are set).
+                $request->filled('eta') ? 'after_or_equal:eta' : null,
+            ]),
+            'location' => ['nullable', 'string', 'max:255'],
+            'superintendent' => ['nullable', 'string', 'max:255'],
+            'pic_internal' => ['nullable', 'string', 'max:100'],
+            'notes' => ['nullable', 'string'],
+        ];
+
+        // Status is set at creation and thereafter only via setStatus() — never
+        // touched by a header PUT, so a minimal update can't reset the board
+        // column (regression: header-only PUT used to reset it to 'enquiry').
+        if (! $forUpdate) {
+            $merge['status'] = $request->input('status', 'enquiry');
+            $rules['status'] = [Rule::in(PortCall::STATUSES)];
+        }
+
+        $request->merge($merge);
+
+        return $request->validate($rules);
+    }
+}

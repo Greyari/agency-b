@@ -1,0 +1,50 @@
+<?php
+
+namespace App\Models;
+
+use Database\Factories\UserFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+use Laravel\Passport\HasApiTokens;
+
+/**
+ * Agency operator account. Two-team model (owner decision 2026-07-15):
+ * - Admin    — full access, user management
+ * - Ops      — ships & marketing: port-call board, follow-ups, clients, vessels
+ * - Finance  — invoices for those port calls
+ * Every role can READ everything; writes are gated per team in routes/api.php.
+ * `id` stays bigint for Passport oauth_* compatibility.
+ */
+#[Fillable(['name', 'email', 'password', 'role', 'is_active'])]
+#[Hidden(['password', 'remember_token'])]
+class User extends Authenticatable
+{
+    /** @use HasFactory<UserFactory> */
+    use HasApiTokens, HasFactory, Notifiable;
+
+    public const ROLES = ['Admin', 'Ops', 'Finance'];
+
+    /** Roles allowed to write port calls, follow-ups, clients, vessels. */
+    public const OPS_ROLES = ['Admin', 'Ops'];
+
+    /** Roles allowed to write invoices. */
+    public const FINANCE_ROLES = ['Admin', 'Finance'];
+
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+            'is_active' => 'boolean',
+            'last_login_at' => 'datetime',
+        ];
+    }
+
+    public function isAdmin(): bool
+    {
+        return $this->role === 'Admin';
+    }
+}
