@@ -106,13 +106,13 @@ jobs:
 
       # Only now: a health check on a container that cannot answer /up yet (the placeholder, or
       # a first boot still migrating) gets the instance recycled.
+      #
+      # `az webapp config set` has no --health-check-path flag (the first deploy died on
+      # "unrecognized arguments"), so the property is written on the site's config resource.
       - name: Enable the platform health check
         run: |
-          az webapp config set \
-            --resource-group $RESOURCE_GROUP \
-            --name $APP_NAME \
-            --health-check-path /up \
-            --output none
+          SITE_ID=$(az webapp show --resource-group $RESOURCE_GROUP --name $APP_NAME --query id --output tsv)
+          az resource update --ids "$SITE_ID/config/web" --set properties.healthCheckPath=/up --output none
 
       # No automatic rollback on purpose. When the gate fails the migration has usually run
       # already, and the old image on the new schema is often worse than the failure. Read the
