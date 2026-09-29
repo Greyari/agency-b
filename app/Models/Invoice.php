@@ -60,4 +60,19 @@ class Invoice extends BaseModel
             ->logOnlyDirty()
             ->dontLogEmptyChanges();
     }
+
+    protected static function booted(): void
+    {
+        static::deleting(function (Invoice $invoice) {
+            $invoice->lines()->each(function ($line) {
+                $line->delete();
+            });
+        });
+
+        static::restoring(function (Invoice $invoice) {
+            $invoice->lines()->withTrashed()->get()->each(function ($line) {
+                $line->restore();
+            });
+        });
+    }
 }

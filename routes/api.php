@@ -23,7 +23,7 @@ use Illuminate\Support\Facades\Route;
 | what to invoice; Ops sees invoice status). WRITES are gated per team below.
 */
 
-Route::prefix('v1')->group(function () {
+Route::prefix('v1')->middleware('throttle:api')->group(function () {
 
     // Deploy gate and uptime probe: proves the database answers and names the build that
     // answered. Public on purpose — see HealthController.
@@ -47,6 +47,7 @@ Route::prefix('v1')->group(function () {
         $finance = 'role:Admin,Finance';
 
         Route::get('dashboard', [DashboardController::class, 'index']);
+        Route::get('dashboard/executive', [\App\Http\Controllers\Api\ExecutiveDashboardController::class, 'index'])->middleware($finance);
 
         /* ── Clients (local; Ops writes) ──────────────────────────────────── */
         Route::get('clients', [ClientController::class, 'index']);
@@ -64,6 +65,7 @@ Route::prefix('v1')->group(function () {
 
         /* ── Invoices (Finance writes) ────────────────────────────────────── */
         Route::get('invoices/next-number', [InvoiceController::class, 'nextNumber']);
+        Route::get('invoices/export', [\App\Http\Controllers\Api\ExportController::class, 'export']);
         Route::get('invoices', [InvoiceController::class, 'index']);
         Route::get('invoices/{invoice}', [InvoiceController::class, 'show']);
         Route::get('invoices/{invoice}/activities', [\App\Http\Controllers\Api\InvoiceActivityController::class, 'index']);

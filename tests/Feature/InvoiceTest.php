@@ -86,7 +86,7 @@ class InvoiceTest extends TestCase
             ->assertJsonPath('data.total', '500.00')
             ->assertJsonCount(1, 'data.lines');
 
-        $this->assertDatabaseCount('invoice_lines', 1);
+        $this->assertEquals(1, \App\Models\InvoiceLine::count());
     }
 
     public function test_paid_invoices_are_locked_against_edits(): void
