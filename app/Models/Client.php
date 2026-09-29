@@ -7,8 +7,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
  * Agency client/principal — the LOCAL system of record (self-contained by
- * owner decision 2026-07-15). `master_owner_id` is a leftover of the Master
- * Data hub retired on 2026-09-10; nothing writes it any more.
+ * owner decision 2026-07-15).
  */
 class Client extends BaseModel
 {
@@ -16,7 +15,7 @@ class Client extends BaseModel
 
     protected $fillable = [
         'name', 'legal_name', 'billing_address', 'contact_name',
-        'contact_email', 'contact_phone', 'master_owner_id', 'synced_at', 'is_active',
+        'contact_email', 'contact_phone', 'synced_at', 'is_active',
     ];
 
     protected function casts(): array

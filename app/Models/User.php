@@ -25,7 +25,7 @@ class User extends Authenticatable
     /** @use HasFactory<UserFactory> */
     use HasApiTokens, HasFactory, Notifiable;
 
-    public const ROLES = ['Admin', 'Ops', 'Finance'];
+    public const ROLES = ['Admin', 'Ops', 'Finance', 'PR'];
 
     /** Roles allowed to write port calls, follow-ups, clients, vessels. */
     public const OPS_ROLES = ['Admin', 'Ops'];

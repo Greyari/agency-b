@@ -5,14 +5,13 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
- * External visiting vessel (agency-local by owner decision); optional link to
- * the master fleet registry via master_ship_id when a caller is group-owned.
+ * External visiting vessel (agency-local by owner decision).
  */
 class AgencyVessel extends BaseModel
 {
     use SoftDeletes;
 
-    protected $fillable = ['name', 'flag', 'grt', 'master_ship_id', 'is_active'];
+    protected $fillable = ['name', 'flag', 'grt', 'is_active'];
 
     protected function casts(): array
     {

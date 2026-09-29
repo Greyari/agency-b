@@ -15,7 +15,7 @@ use Illuminate\Validation\ValidationException;
 
 class InvoiceController extends Controller
 {
-    private const WITH = ['portCall:id,vessel_name,owner_name', 'client:id,name', 'lines'];
+    private const WITH = ['portCall:id,vessel_name,owner_name', 'client:id,name', 'lines', 'lines.attachments'];
 
     public function index(Request $request): JsonResponse
     {
@@ -219,19 +219,40 @@ class InvoiceController extends Controller
         return response()->noContent();
     }
 
-    /**
-     * @param  array<int, array<string, mixed>>  $lines
-     */
     private function replaceLines(Invoice $invoice, array $lines): void
     {
-        $invoice->lines()->delete();
+        $existingLineIds = $invoice->lines()->pluck('id')->toArray();
+        $newLineIds = [];
+
         foreach ($lines as $i => $line) {
-            InvoiceLine::create([
-                'invoice_id' => $invoice->id,
-                'description' => $line['description'],
-                'amount' => $line['amount'],
-                'sort_order' => $i,
-            ]);
+            if (!empty($line['id'])) {
+                if (in_array($line['id'], $existingLineIds)) {
+                    $invoiceLine = InvoiceLine::find($line['id']);
+                    $invoiceLine->update([
+                        'description' => $line['description'],
+                        'category_id' => $line['category_id'] ?? null,
+                        'cost' => $line['cost'] ?? 0,
+                        'amount' => $line['amount'],
+                        'sort_order' => $i,
+                    ]);
+                    $newLineIds[] = $invoiceLine->id;
+                }
+            } else {
+                $invoiceLine = InvoiceLine::create([
+                    'invoice_id' => $invoice->id,
+                    'description' => $line['description'],
+                    'category_id' => $line['category_id'] ?? null,
+                    'cost' => $line['cost'] ?? 0,
+                    'amount' => $line['amount'],
+                    'sort_order' => $i,
+                ]);
+                $newLineIds[] = $invoiceLine->id;
+            }
+        }
+
+        $linesToDelete = array_diff($existingLineIds, $newLineIds);
+        if (!empty($linesToDelete)) {
+            $invoice->lines()->whereIn('id', $linesToDelete)->delete();
         }
     }
 
@@ -281,7 +302,10 @@ class InvoiceController extends Controller
             'billed_to' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string'],
             'lines' => ['required', 'array', 'min:1'],
+            'lines.*.id' => ['nullable', 'uuid'],
             'lines.*.description' => ['required', 'string'],
+            'lines.*.category_id' => ['nullable', 'uuid', 'exists:invoice_line_categories,id'],
+            'lines.*.cost' => ['nullable', 'numeric'],
             // Negative amounts are legitimate (discount/credit lines in the
             // source AST invoices) — do not add min:0.
             'lines.*.amount' => ['required', 'numeric'],

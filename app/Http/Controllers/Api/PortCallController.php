@@ -53,6 +53,18 @@ class PortCallController extends Controller
         $call->created_by = $request->user()?->name;
         $call->save();
 
+        // Create master draft invoice automatically
+        $invoice = \App\Models\Invoice::create([
+            'port_call_id' => $call->id,
+            'invoice_number' => 'DRAFT-' . (string) \Illuminate\Support\Str::uuid(),
+            'type' => 'proforma',
+            'status' => 'draft',
+            'currency' => 'USD', // Default
+            'total' => 0,
+        ]);
+        $invoice->created_by = $request->user()?->name;
+        $invoice->save();
+
         return response()->json(['data' => $call->load('vessel:id,name,flag,grt')], 201);
     }
 

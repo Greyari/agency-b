@@ -1,0 +1,53 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\InvoiceLine;
+use App\Models\InvoiceLineAttachment;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class InvoiceLineAttachmentController extends Controller
+{
+    public function store(Request $request, InvoiceLine $invoiceLine)
+    {
+        $request->validate([
+            'file' => 'required|file|max:20480|mimes:pdf,jpeg,png,jpg,zip,xlsx,xls',
+        ]);
+
+        $file = $request->file('file');
+        // Upload to Azure Blob Storage
+        $filePath = $file->store('attachments', 'azure');
+
+        $attachment = $invoiceLine->attachments()->create([
+            'file_path' => $filePath,
+            'file_name' => $file->getClientOriginalName(),
+            'mime_type' => $file->getClientMimeType(),
+            'size'      => $file->getSize(),
+        ]);
+
+        return response()->json(['data' => $attachment], 201);
+    }
+
+    public function downloadUrl(InvoiceLineAttachment $attachment)
+    {
+        // Generate SAS URL valid for 30 minutes
+        $url = Storage::disk('azure')->temporaryUrl(
+            $attachment->file_path,
+            now()->addMinutes(30)
+        );
+
+        return response()->json(['url' => $url]);
+    }
+
+    public function destroy(InvoiceLineAttachment $attachment)
+    {
+        if ($attachment->file_path) {
+            Storage::disk('azure')->delete($attachment->file_path);
+        }
+        $attachment->delete();
+
+        return response()->noContent();
+    }
+}

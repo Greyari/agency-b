@@ -5,10 +5,12 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 class Invoice extends BaseModel
 {
-    use SoftDeletes;
+    use SoftDeletes, LogsActivity;
 
     public const TYPES = ['proforma', 'final'];
 
@@ -49,5 +51,13 @@ class Invoice extends BaseModel
     public function recalculateTotal(): void
     {
         $this->update(['total' => (string) $this->lines()->sum('amount')]);
+    }
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly(['status', 'total'])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges();
     }
 }

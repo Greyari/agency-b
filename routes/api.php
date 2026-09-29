@@ -66,20 +66,53 @@ Route::prefix('v1')->group(function () {
         Route::get('invoices/next-number', [InvoiceController::class, 'nextNumber']);
         Route::get('invoices', [InvoiceController::class, 'index']);
         Route::get('invoices/{invoice}', [InvoiceController::class, 'show']);
+        Route::get('invoices/{invoice}/activities', [\App\Http\Controllers\Api\InvoiceActivityController::class, 'index']);
         Route::post('invoices', [InvoiceController::class, 'store'])->middleware($finance);
         Route::put('invoices/{invoice}', [InvoiceController::class, 'update'])->middleware($finance);
         Route::post('invoices/{invoice}/status', [InvoiceController::class, 'setStatus'])->middleware($finance);
         Route::post('invoices/{invoice}/convert-to-final', [InvoiceController::class, 'convertToFinal'])->middleware($finance);
         Route::delete('invoices/{invoice}', [InvoiceController::class, 'destroy'])->middleware($admin);
 
-        /* ── Revenue report (Finance) ─────────────────────────────────────── */
+        /* ── Revenue & Profit report (Finance) ────────────────────────────── */
         Route::get('reports/revenue', [ReportController::class, 'revenue'])->middleware($finance);
+        Route::get('reports/profit', [ReportController::class, 'profit'])->middleware($finance);
+
+        /* ── PR Requests / Invoice Lines ──────────────────────────────────── */
+        // PR writes to port-calls requests (Master Draft)
+        Route::post('port-calls/{portCall}/requests', [\App\Http\Controllers\Api\InvoiceLineController::class, 'storeRequest']);
+        
+        // Finance moves or updates lines
+        Route::put('invoice-lines/{invoiceLine}', [\App\Http\Controllers\Api\InvoiceLineController::class, 'update'])->middleware($finance);
+
+        // Attachments for invoice lines
+        Route::post('invoice-lines/{invoiceLine}/attachments', [\App\Http\Controllers\Api\InvoiceLineAttachmentController::class, 'store']);
+        Route::get('invoice-line-attachments/{attachment}/download', [\App\Http\Controllers\Api\InvoiceLineAttachmentController::class, 'downloadUrl']);
+        Route::delete('invoice-line-attachments/{attachment}', [\App\Http\Controllers\Api\InvoiceLineAttachmentController::class, 'destroy']);
 
         /* ── Local vessel registry (Ops writes) ───────────────────────────── */
         Route::get('vessels', [AgencyVesselController::class, 'index']);
         Route::post('vessels', [AgencyVesselController::class, 'store'])->middleware($ops);
         Route::put('vessels/{id}', [AgencyVesselController::class, 'update'])->middleware($admin);
         Route::delete('vessels/{id}', [AgencyVesselController::class, 'destroy'])->middleware($admin);
+
+        /* ── Categories (Admin writes) ────────────────────────────────────── */
+        Route::get('invoice-line-categories', function () {
+            return response()->json(['data' => \App\Models\InvoiceLineCategory::orderBy('name')->get()]);
+        });
+        Route::post('invoice-line-categories', function (Illuminate\Http\Request $request) {
+            $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name']);
+            return response()->json(['data' => \App\Models\InvoiceLineCategory::create($data)], 201);
+        })->middleware($admin);
+        Route::put('invoice-line-categories/{id}', function (Illuminate\Http\Request $request, $id) {
+            $cat = \App\Models\InvoiceLineCategory::findOrFail($id);
+            $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name,' . $id]);
+            $cat->update($data);
+            return response()->json(['data' => $cat]);
+        })->middleware($admin);
+        Route::delete('invoice-line-categories/{id}', function ($id) {
+            \App\Models\InvoiceLineCategory::findOrFail($id)->delete();
+            return response()->noContent();
+        })->middleware($admin);
 
         /* ── Operator accounts (Admin) ────────────────────────────────────── */
         Route::get('users', [UserController::class, 'index'])->middleware($admin);

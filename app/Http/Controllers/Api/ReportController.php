@@ -52,4 +52,30 @@ class ReportController extends Controller
             'byClient' => $byClient,
         ]);
     }
+
+    /**
+     * GET /api/v1/reports/profit — Profit analytics grouped by category.
+     * Profit = amount - cost.
+     */
+    public function profit(Request $request): JsonResponse
+    {
+        $base = \App\Models\InvoiceLine::query()
+            ->join('invoices', 'invoice_lines.invoice_id', '=', 'invoices.id')
+            ->leftJoin('invoice_line_categories', 'invoice_lines.category_id', '=', 'invoice_line_categories.id')
+            ->where('invoices.status', '!=', 'draft');
+
+        $byCategory = (clone $base)
+            ->selectRaw("COALESCE(invoice_line_categories.name, 'Uncategorized') as category")
+            ->selectRaw('invoices.currency')
+            ->selectRaw('COALESCE(SUM(invoice_lines.amount), 0) as total_amount')
+            ->selectRaw('COALESCE(SUM(invoice_lines.cost), 0) as total_cost')
+            ->selectRaw('COALESCE(SUM(invoice_lines.amount - invoice_lines.cost), 0) as profit')
+            ->groupBy('category', 'invoices.currency')
+            ->orderBy('category')
+            ->get();
+
+        return response()->json([
+            'data' => $byCategory,
+        ]);
+    }
 }
