@@ -9,6 +9,7 @@ use App\Models\PortCall;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class InvoiceLineController extends Controller
 {
@@ -42,34 +43,46 @@ class InvoiceLineController extends Controller
     }
 
     /**
-     * Finance updates an invoice line (cost, amount, category_id) or moves it to another invoice.
+     * Finance updates an invoice line (cost, amount, category_id) or moves it to another
+     * invoice of the same port call. Partial update: only the keys sent are touched, and
+     * an explicit null clears the category.
      */
     public function update(Request $request, InvoiceLine $invoiceLine): JsonResponse
     {
         $data = $request->validate([
-            'invoice_id' => ['nullable', 'uuid', 'exists:invoices,id'],
-            'description' => ['nullable', 'string'],
-            'category_id' => ['nullable', 'uuid', 'exists:invoice_line_categories,id'],
-            'cost' => ['nullable', 'numeric'],
-            'amount' => ['nullable', 'numeric'],
+            'invoice_id' => ['sometimes', 'required', 'uuid', Rule::exists('invoices', 'id')->whereNull('deleted_at')],
+            'description' => ['sometimes', 'required', 'string'],
+            'category_id' => ['sometimes', 'nullable', 'uuid', 'exists:invoice_line_categories,id'],
+            'cost' => ['sometimes', 'required', 'numeric'],
+            'amount' => ['sometimes', 'required', 'numeric'],
         ]);
 
-        $oldInvoiceId = $invoiceLine->invoice_id;
+        $from = $invoiceLine->invoice()->firstOrFail();
+        $to = array_key_exists('invoice_id', $data) ? Invoice::findOrFail($data['invoice_id']) : $from;
 
-        $invoiceLine->update(array_filter($data, fn ($value) => ! is_null($value)));
-
-        if (isset($data['invoice_id']) && $data['invoice_id'] !== $oldInvoiceId) {
-            // Re-order sorting on new invoice
-            $newInvoice = Invoice::find($data['invoice_id']);
-            $sortOrder = $newInvoice->lines()->where('id', '!=', $invoiceLine->id)->max('sort_order') ?? -1;
-            $invoiceLine->update(['sort_order' => $sortOrder + 1]);
-
-            // Recalculate totals
-            $newInvoice->recalculateTotal();
-            Invoice::find($oldInvoiceId)?->recalculateTotal();
-        } elseif (isset($data['amount'])) {
-            $invoiceLine->invoice->recalculateTotal();
+        // A paid invoice records money received; neither its lines nor what it totals
+        // may change. Lines only move between invoices of the same port call.
+        if ($from->status === 'paid' || $to->status === 'paid') {
+            return response()->json(['message' => 'Lines of a paid invoice cannot be changed.'], 422);
         }
+        if ($to->port_call_id !== $from->port_call_id) {
+            return response()->json(['message' => 'A line can only move to an invoice of the same port call.'], 422);
+        }
+
+        DB::transaction(function () use ($invoiceLine, $data, $from, $to) {
+            $invoiceLine->fill($data);
+
+            if ($to->isNot($from)) {
+                $invoiceLine->sort_order = ($to->lines()->max('sort_order') ?? -1) + 1;
+            }
+
+            $invoiceLine->save();
+
+            $from->recalculateTotal();
+            if ($to->isNot($from)) {
+                $to->recalculateTotal();
+            }
+        });
 
         return response()->json(['data' => $invoiceLine->fresh('category')]);
     }

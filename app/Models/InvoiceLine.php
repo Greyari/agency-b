@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -15,6 +16,11 @@ class InvoiceLine extends BaseModel
     protected function casts(): array
     {
         return ['amount' => 'decimal:2', 'sort_order' => 'integer', 'cost' => 'decimal:2'];
+    }
+
+    public function invoice(): BelongsTo
+    {
+        return $this->belongsTo(Invoice::class);
     }
 
     public function category()
