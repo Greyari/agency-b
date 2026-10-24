@@ -38,13 +38,12 @@ class InvoiceLineAttachmentController extends Controller
 
     public function downloadUrl(InvoiceLineAttachment $attachment)
     {
-        // Azure: a SAS link valid for 30 minutes. Local disk: a relative signed URL to
-        // file() below, valid for 5 — relative so it resolves against the SPA origin
-        // (the Static Web Apps linked backend refuses direct calls to the API host), and
-        // signed so the browser can open it in a new tab without a bearer token.
-        $url = AttachmentStorage::issuesSasLinks()
-            ? AttachmentStorage::disk()->temporaryUrl($attachment->file_path, now()->addMinutes(30))
-            : URL::temporarySignedRoute('attachments.file', now()->addMinutes(5), ['attachment' => $attachment->id], absolute: false);
+        // A relative signed URL to file() below, valid for 5 minutes, whatever the disk.
+        // The API streams the bytes because the storage account firewall refuses
+        // browsers, so a SAS link would not open (owner decision 2026-10-24). Relative so
+        // it resolves against the SPA origin (the Static Web Apps linked backend refuses
+        // direct calls to the API host); signed so a new tab needs no bearer token.
+        $url = URL::temporarySignedRoute('attachments.file', now()->addMinutes(5), ['attachment' => $attachment->id], absolute: false);
 
         return response()->json(['url' => $url]);
     }

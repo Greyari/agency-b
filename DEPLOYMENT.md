@@ -54,6 +54,8 @@ Lampiran invoice (Blob) butuh tiga setting biasa lagi: `ATTACHMENT_DISK=azure`,
 warning di log — dan file di sana **hilang saat restart**. Prasyarat di storage account
 (dicek 2026-10-24, belum ada): container `agency-invoices`, dan aturan jaringan yang
 mengizinkan subnet `snet-app-bt-apps` (firewall `sabtapps` saat ini `Deny` kecuali satu IP).
+Browser tidak perlu akses ke Blob: unduhan di-stream lewat API dengan signed URL relatif
+5 menit, bukan link SAS (keputusan owner 2026-10-24).
 
 `TRUSTED_PROXIES=*` aman di sini karena akses langsung ke App Service ditolak 400 oleh linked
 backend. App Service meng-cache nilai Key Vault reference: setelah nilai secret diganti,

@@ -16,8 +16,8 @@ use Tests\TestCase;
 
 /**
  * Where attachments are stored: the disk named by ATTACHMENT_DISK, Azure Blob in
- * production. Without Azure credentials the private local disk takes over, and files
- * are then served through a short-lived signed URL instead of a SAS link.
+ * production. Without Azure credentials the private local disk takes over. On either
+ * disk files are served by the API through a short-lived relative signed URL.
  */
 class AttachmentStorageTest extends TestCase
 {
@@ -67,6 +67,22 @@ class AttachmentStorageTest extends TestCase
         Storage::disk('local')->assertMissing($attachment->file_path);
     }
 
+    public function test_an_azure_attachment_streams_through_the_api_not_a_sas_link(): void
+    {
+        // The storage account firewall refuses browsers, so the API serves the bytes.
+        config(['filesystems.attachments' => 'azure']);
+        $this->configureAzure();
+        $attachment = $this->upload();
+
+        $url = $this->getJson("/api/v1/invoice-line-attachments/{$attachment->id}/download")->assertOk()->json('url');
+
+        $this->assertStringStartsWith('/api/v1/invoice-line-attachments/', $url);
+        $this->assertStringContainsString('signature=', $url);
+        $this->assertStringNotContainsString('blob.core.windows.net', $url);
+
+        $this->get($url)->assertOk();
+    }
+
     public function test_attachments_go_to_the_local_disk_when_it_is_selected(): void
     {
         config(['filesystems.attachments' => 'local']);
@@ -87,6 +103,21 @@ class AttachmentStorageTest extends TestCase
 
         Storage::disk('local')->assertExists($attachment->file_path);
         Log::shouldHaveReceived('warning')->withArgs(fn ($message) => str_contains($message, 'ATTACHMENT_DISK'));
+    }
+
+    public function test_a_connection_string_alone_configures_azure(): void
+    {
+        config([
+            'filesystems.attachments' => 'azure',
+            'filesystems.disks.azure.name' => null,
+            'filesystems.disks.azure.key' => null,
+            'filesystems.disks.azure.connection_string' => 'DefaultEndpointsProtocol=https;AccountName=teststorage;AccountKey=dGVzdA==',
+            'filesystems.disks.azure.container' => 'agency-invoices',
+        ]);
+
+        $attachment = $this->upload();
+
+        Storage::disk('azure')->assertExists($attachment->file_path);
     }
 
     public function test_a_local_attachment_downloads_through_a_relative_signed_url(): void
