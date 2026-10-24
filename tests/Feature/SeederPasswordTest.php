@@ -80,7 +80,7 @@ class SeederPasswordTest extends TestCase
         $this->withSeedPassword($password, function () use ($password) {
             $this->seed(AgencySeeder::class);
 
-            foreach (['admin@agency.local' => 'Admin', 'ops@agency.local' => 'Ops', 'finance@agency.local' => 'Finance'] as $email => $role) {
+            foreach (['admin@agency.local' => 'Admin', 'ops@agency.local' => 'Ops', 'finance@agency.local' => 'Finance', 'pr@agency.local' => 'PR'] as $email => $role) {
                 $user = User::where('email', $email)->first();
 
                 $this->assertNotNull($user, "{$email} was not seeded.");

@@ -46,6 +46,14 @@ Secret selalu Key Vault reference ke `kv-bt-apps`, dibaca managed identity app:
 | `PASSPORT_PRIVATE_KEY` / `PASSPORT_PUBLIC_KEY` | `agency-passport-private-key` / `-public-key` |
 | `PASSPORT_PASSWORD_CLIENT_ID` / `_SECRET` | `agency-passport-client-id` / `-client-secret` |
 | `SEED_USER_PASSWORD` | `agency-seed-user-password` |
+| `AZURE_STORAGE_KEY` | access key `sabtapps` (secret baru, mis. `agency-storage-key`) |
+
+Lampiran invoice (Blob) butuh tiga setting biasa lagi: `ATTACHMENT_DISK=azure`,
+`AZURE_STORAGE_NAME=sabtapps`, `AZURE_STORAGE_CONTAINER=agency-invoices`. Kalau `ATTACHMENT_DISK`
+`azure` tapi salah satu `AZURE_STORAGE_*` kosong, app jatuh ke disk lokal container dengan
+warning di log — dan file di sana **hilang saat restart**. Prasyarat di storage account
+(dicek 2026-10-24, belum ada): container `agency-invoices`, dan aturan jaringan yang
+mengizinkan subnet `snet-app-bt-apps` (firewall `sabtapps` saat ini `Deny` kecuali satu IP).
 
 `TRUSTED_PROXIES=*` aman di sini karena akses langsung ke App Service ditolak 400 oleh linked
 backend. App Service meng-cache nilai Key Vault reference: setelah nilai secret diganti,
@@ -62,13 +70,34 @@ az rest --method GET --uri "/subscriptions/6737b2fd-a9ce-4419-911a-c590ea7f8fc1/
 Container menolak menyala tanpa kunci Passport yang valid (`passport:verify-keys`) dan membuat
 client password-grant dari `PASSPORT_PASSWORD_CLIENT_ID` / `_SECRET` (`agency:ensure-passport-client`).
 
-Akun operator (`admin@agency.local`, `ops@`, `finance@`) dibuat oleh `AgencySeeder`:
+Akun operator (`admin@agency.local`, `ops@`, `finance@`, `pr@`) dibuat oleh `AgencySeeder`:
 
 1. Tambahkan `RUN_SEED=1` hanya untuk boot pertama.
 2. Setelah akun ada, hapus setting itu. Seeder create-only, jadi menyala ulang tidak mereset
    password — tapi tidak ada alasan membiarkannya.
 3. Password awal ada di Key Vault (`agency-seed-user-password`); ganti lewat aplikasi segera
    setelah login pertama.
+
+## Data demo
+
+Untuk walkthrough, bukan data asli. **Tidak** dipanggil `DatabaseSeeder` maupun entrypoint;
+hanya lewat perintah manual:
+
+```bash
+php artisan agency:seed-demo            # 3 port call dari sample-invoice + akun pr@ bila belum ada
+php artisan agency:purge-demo --dry-run # lihat apa yang akan dihapus
+php artisan agency:purge-demo           # hapus permanen sebelum go-live
+```
+
+- Di `APP_ENV=production` keduanya menolak tanpa `--force`, lalu tetap minta konfirmasi `yes`.
+- Idempotent: job yang sudah ada dilewati. Penanda: `created_by = demo-seed`; nomor invoice
+  berawalan `DEMO-`, jadi tidak bentrok dengan penomoran AST.INV asli.
+- `agency:purge-demo` menghapus port call demo beserta semua yang menempel padanya (invoice,
+  line, lampiran + filenya, follow-up, activity log), termasuk yang ditambahkan selama demo.
+  Client/vessel demo yang sudah dipakai data asli dibiarkan dan dilaporkan. Kategori dan akun
+  user tidak disentuh.
+- Akun `pr@agency.local` yang dibuat `agency:seed-demo` mendapat password acak yang hanya
+  dicetak sekali di output perintah.
 
 ## Rollback
 

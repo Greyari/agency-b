@@ -18,6 +18,11 @@ class InvoiceLineCategorySeeder extends Seeder
             'Apply PKKA',
             'Visa',
             'Immigration',
+            // Port-agency services, as itemised on the AST proforma invoices.
+            'Clearance In/Out CIQP',
+            'Port Dues/Labuh',
+            'Pilotage & Tug Escort',
+            'Agency Fee',
         ];
 
         foreach ($categories as $category) {

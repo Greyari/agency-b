@@ -27,6 +27,7 @@ class AgencySeeder extends Seeder
             ['admin@agency.local', 'Agency Administrator', 'Admin'],
             ['ops@agency.local', 'Agency Ops (Ships & Marketing)', 'Ops'],
             ['finance@agency.local', 'Agency Finance (Invoicing)', 'Finance'],
+            ['pr@agency.local', 'Agency PR (Public Relations)', 'PR'],
         ] as [$email, $name, $role]) {
             // Create only. With the password in an updateOrCreate payload every re-run reset
             // these accounts to SEED_USER_PASSWORD, silently undoing a password an operator
