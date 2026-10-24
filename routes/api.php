@@ -87,16 +87,17 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::get('reports/profit', [ReportController::class, 'profit'])->middleware($finance);
 
         /* ── PR Requests / Invoice Lines ──────────────────────────────────── */
-        // PR writes to port-calls requests (Master Draft)
-        Route::post('port-calls/{portCall}/requests', [InvoiceLineController::class, 'storeRequest']);
+        // PR (and Ops, who also raise them) writes requests onto the port call's draft.
+        Route::post('port-calls/{portCall}/requests', [InvoiceLineController::class, 'storeRequest'])->middleware('role:Admin,Ops,PR');
 
         // Finance moves or updates lines
         Route::put('invoice-lines/{invoiceLine}', [InvoiceLineController::class, 'update'])->middleware($finance);
 
-        // Attachments for invoice lines
-        Route::post('invoice-lines/{invoiceLine}/attachments', [InvoiceLineAttachmentController::class, 'store']);
+        // Attachments for invoice lines: every team attaches receipts; reading stays open.
+        $attachments = 'role:Admin,Ops,Finance,PR';
+        Route::post('invoice-lines/{invoiceLine}/attachments', [InvoiceLineAttachmentController::class, 'store'])->middleware($attachments);
         Route::get('invoice-line-attachments/{attachment}/download', [InvoiceLineAttachmentController::class, 'downloadUrl']);
-        Route::delete('invoice-line-attachments/{attachment}', [InvoiceLineAttachmentController::class, 'destroy']);
+        Route::delete('invoice-line-attachments/{attachment}', [InvoiceLineAttachmentController::class, 'destroy'])->middleware($attachments);
 
         /* ── Local vessel registry (Ops writes) ───────────────────────────── */
         Route::get('vessels', [AgencyVesselController::class, 'index']);
