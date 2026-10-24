@@ -154,6 +154,14 @@ class InvoiceController extends Controller
     {
         $data = $request->validate(['status' => ['required', Rule::in(Invoice::STATUSES)]]);
 
+        // Drafts may be empty (the master draft starts that way); what goes to the
+        // client may not.
+        if ($data['status'] !== 'draft' && $invoice->lines()->doesntExist()) {
+            return response()->json([
+                'message' => 'An invoice without lines cannot be sent or marked paid.',
+            ], 422);
+        }
+
         $invoice->updated_by = $request->user()?->name;
         $invoice->status = $data['status'];
 
@@ -301,7 +309,9 @@ class InvoiceController extends Controller
             'invoice_date' => ['nullable', 'date'],
             'billed_to' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string'],
-            'lines' => ['required', 'array', 'min:1'],
+            // May be empty: a draft is saved header-first and PR requests fill it later.
+            // Sending an empty invoice is refused in setStatus() instead.
+            'lines' => ['present', 'array'],
             'lines.*.id' => ['nullable', 'uuid'],
             'lines.*.description' => ['required', 'string'],
             'lines.*.category_id' => ['nullable', 'uuid', 'exists:invoice_line_categories,id'],

@@ -16,11 +16,13 @@ class DashboardController extends Controller
             'ongoing' => PortCall::where('status', 'ongoing')->count(),
             'departedThisMonth' => PortCall::where('status', 'departed')
                 ->whereMonth('etd', now()->month)->whereYear('etd', now()->year)->count(),
-            // Finance signal: departed calls with no invoice yet — the work queue.
+            // Finance signal: departed calls with no invoice yet — the work queue. Every
+            // call is born with an empty master draft, so an invoice only counts once it
+            // has a line.
             'uninvoiced' => PortCall::where('status', 'departed')
-                ->whereDoesntHave('invoices')->count(),
+                ->whereDoesntHave('invoices', fn ($q) => $q->has('lines'))->count(),
             'unpaidInvoices' => Invoice::where('status', 'sent')->count(),
-            'draftInvoices' => Invoice::where('status', 'draft')->count(),
+            'draftInvoices' => Invoice::where('status', 'draft')->has('lines')->count(),
         ]);
     }
 }

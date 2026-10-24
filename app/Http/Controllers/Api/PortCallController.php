@@ -5,13 +5,12 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\AgencyVessel;
 use App\Models\FollowUp;
-use App\Models\Invoice;
 use App\Models\PortCall;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
@@ -22,7 +21,14 @@ class PortCallController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = PortCall::query()->with(['vessel:id,name,flag,grt', 'followUps', 'invoices:id,port_call_id,invoice_number,type,currency,status,total']);
+        $query = PortCall::query()->with([
+            'vessel:id,name,flag,grt',
+            'followUps',
+            // lines_count lets the board tell an untouched master draft from real work.
+            'invoices' => fn ($q) => $q
+                ->select(['id', 'port_call_id', 'invoice_number', 'type', 'currency', 'status', 'total'])
+                ->withCount('lines'),
+        ]);
 
         if ($status = $request->input('status')) {
             $query->where('status', $status);
@@ -51,21 +57,16 @@ class PortCallController extends Controller
             $request->input('grt') ?: null,
         );
 
-        $call = PortCall::create([...$data, 'agency_vessel_id' => $vessel->id]);
-        $call->created_by = $request->user()?->name;
-        $call->save();
+        // One transaction so a call never exists without the draft PR requests land on.
+        $call = DB::transaction(function () use ($data, $vessel, $request) {
+            $call = PortCall::create([...$data, 'agency_vessel_id' => $vessel->id]);
+            $call->created_by = $request->user()?->name;
+            $call->save();
 
-        // Create master draft invoice automatically
-        $invoice = Invoice::create([
-            'port_call_id' => $call->id,
-            'invoice_number' => 'DRAFT-'.(string) Str::uuid(),
-            'type' => 'proforma',
-            'status' => 'draft',
-            'currency' => 'USD', // Default
-            'total' => 0,
-        ]);
-        $invoice->created_by = $request->user()?->name;
-        $invoice->save();
+            $call->openDraft($request->user()?->name);
+
+            return $call;
+        });
 
         return response()->json(['data' => $call->load('vessel:id,name,flag,grt')], 201);
     }

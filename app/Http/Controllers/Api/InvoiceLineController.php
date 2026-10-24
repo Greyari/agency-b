@@ -8,11 +8,13 @@ use App\Models\InvoiceLine;
 use App\Models\PortCall;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class InvoiceLineController extends Controller
 {
     /**
-     * PR adds a request (InvoiceLine) to the PortCall's master draft invoice.
+     * PR adds a request (InvoiceLine) to the port call's oldest draft proforma. When
+     * every invoice of the call has already gone out, a new draft is opened for it.
      */
     public function storeRequest(Request $request, PortCall $portCall): JsonResponse
     {
@@ -21,23 +23,20 @@ class InvoiceLineController extends Controller
             'category_id' => ['nullable', 'uuid', 'exists:invoice_line_categories,id'],
         ]);
 
-        // Find the master draft invoice (DRAFT-%)
-        $invoice = $portCall->invoices()->where('invoice_number', 'like', 'DRAFT-%')->where('status', 'draft')->first();
+        $line = DB::transaction(function () use ($request, $portCall, $data) {
+            $invoice = $portCall->requestDraft() ?? $portCall->openDraft($request->user()?->name);
 
-        if (! $invoice) {
-            return response()->json(['message' => 'Master draft invoice not found.'], 404);
-        }
+            $sortOrder = $invoice->lines()->max('sort_order') ?? -1;
 
-        $sortOrder = $invoice->lines()->max('sort_order') ?? -1;
-
-        $line = InvoiceLine::create([
-            'invoice_id' => $invoice->id,
-            'description' => $data['description'],
-            'category_id' => $data['category_id'],
-            'cost' => 0,
-            'amount' => 0,
-            'sort_order' => $sortOrder + 1,
-        ]);
+            return InvoiceLine::create([
+                'invoice_id' => $invoice->id,
+                'description' => $data['description'],
+                'category_id' => $data['category_id'] ?? null,
+                'cost' => 0,
+                'amount' => 0,
+                'sort_order' => $sortOrder + 1,
+            ]);
+        });
 
         return response()->json(['data' => $line->load('category')], 201);
     }
