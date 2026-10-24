@@ -8,7 +8,6 @@ use App\Models\InvoiceLine;
 use App\Models\PortCall;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class ExecutiveDashboardController extends Controller
 {
@@ -23,15 +22,14 @@ class ExecutiveDashboardController extends Controller
         // 2. Count of Unpaid Invoices (sent)
         $unpaidInvoices = Invoice::where('status', 'sent')->count();
 
-        // 3. Total Profit per month
-        $driver = DB::connection()->getDriverName();
-        $monthSelect = $driver === 'sqlite'
-            ? "STRFTIME('%Y-%m', invoices.invoice_date)"
-            : "TO_CHAR(invoices.invoice_date, 'YYYY-MM')";
+        // 3. Total Profit per month, over the same invoices the revenue report counts
+        // and bucketed by the same report date.
+        $monthSelect = Invoice::reportMonthSql();
 
         $profitPerMonth = InvoiceLine::query()
             ->join('invoices', 'invoice_lines.invoice_id', '=', 'invoices.id')
-            ->where('invoices.status', '!=', 'draft')
+            ->whereNull('invoices.deleted_at')
+            ->whereIn('invoice_lines.invoice_id', Invoice::query()->countedAsRevenue()->select('invoices.id'))
             ->selectRaw("$monthSelect as month")
             ->selectRaw('invoices.currency')
             ->selectRaw('COALESCE(SUM(invoice_lines.amount - invoice_lines.cost), 0) as profit')

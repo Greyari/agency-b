@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -17,6 +19,12 @@ class Invoice extends BaseModel
     public const CURRENCIES = ['USD', 'SGD', 'IDR'];
 
     public const STATUSES = ['draft', 'sent', 'paid'];
+
+    /**
+     * The date an invoice is reported under. invoice_date is optional, so an undated
+     * invoice falls back to when it was sent, then to when it was created.
+     */
+    public const REPORT_DATE_SQL = 'DATE(COALESCE(invoices.invoice_date, invoices.sent_at, invoices.created_at))';
 
     protected $fillable = [
         'port_call_id', 'client_id', 'invoice_number', 'type', 'currency',
@@ -51,6 +59,39 @@ class Invoice extends BaseModel
     public function recalculateTotal(): void
     {
         $this->update(['total' => (string) $this->lines()->sum('amount')]);
+    }
+
+    /** REPORT_DATE_SQL as a YYYY-MM month bucket, per database driver. */
+    public static function reportMonthSql(): string
+    {
+        return DB::connection()->getDriverName() === 'sqlite'
+            ? "STRFTIME('%Y-%m', ".self::REPORT_DATE_SQL.')'
+            : 'TO_CHAR('.self::REPORT_DATE_SQL.", 'YYYY-MM')";
+    }
+
+    /**
+     * Invoices that count as revenue: anything sent or paid, except a proforma whose
+     * final (same AST.INV number, convert-to-final keeps it) has gone out — the final
+     * supersedes it, and counting both would double the job.
+     */
+    public function scopeCountedAsRevenue(Builder $query): void
+    {
+        $query->where('invoices.status', '!=', 'draft')
+            ->whereNot(fn (Builder $q) => $q
+                ->where('invoices.type', 'proforma')
+                ->whereExists(fn ($finals) => $finals->selectRaw('1')
+                    ->from('invoices as finals')
+                    ->whereColumn('finals.invoice_number', 'invoices.invoice_number')
+                    ->where('finals.type', 'final')
+                    ->where('finals.status', '!=', 'draft')
+                    ->whereNull('finals.deleted_at')));
+    }
+
+    /** Restrict to a reporting period (inclusive Y-m-d bounds, either optional). */
+    public function scopeInPeriod(Builder $query, ?string $from, ?string $to): void
+    {
+        $query->when($from, fn ($q, $v) => $q->whereRaw(self::REPORT_DATE_SQL.' >= ?', [$v]))
+            ->when($to, fn ($q, $v) => $q->whereRaw(self::REPORT_DATE_SQL.' <= ?', [$v]));
     }
 
     public function getActivitylogOptions(): LogOptions

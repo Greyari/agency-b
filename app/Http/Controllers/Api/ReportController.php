@@ -17,15 +17,15 @@ class ReportController extends Controller
     /**
      * GET /api/v1/reports/revenue?from&to&clientId — per-currency ledger:
      * invoiced / sent-outstanding / paid totals, plus an optional per-client
-     * breakdown. Draft invoices are excluded from "invoiced".
+     * breakdown. Drafts, and proformas superseded by their final, are excluded
+     * (Invoice::scopeCountedAsRevenue).
      */
     public function revenue(Request $request): JsonResponse
     {
         $base = Invoice::query()
-            ->when($request->input('from'), fn ($q, $v) => $q->whereDate('invoice_date', '>=', $v))
-            ->when($request->input('to'), fn ($q, $v) => $q->whereDate('invoice_date', '<=', $v))
-            ->when($request->input('clientId'), fn ($q, $v) => $q->where('client_id', $v))
-            ->where('status', '!=', 'draft');
+            ->countedAsRevenue()
+            ->inPeriod($request->input('from'), $request->input('to'))
+            ->when($request->input('clientId'), fn ($q, $v) => $q->where('client_id', $v));
 
         $byCurrency = (clone $base)
             ->selectRaw('currency')
@@ -55,15 +55,21 @@ class ReportController extends Controller
     }
 
     /**
-     * GET /api/v1/reports/profit — Profit analytics grouped by category.
-     * Profit = amount - cost.
+     * GET /api/v1/reports/profit?from&to — Profit analytics grouped by category.
+     * Profit = amount - cost, over the same invoices the revenue report counts.
      */
     public function profit(Request $request): JsonResponse
     {
+        $counted = Invoice::query()
+            ->countedAsRevenue()
+            ->inPeriod($request->input('from'), $request->input('to'))
+            ->select('invoices.id');
+
         $base = InvoiceLine::query()
             ->join('invoices', 'invoice_lines.invoice_id', '=', 'invoices.id')
             ->leftJoin('invoice_line_categories', 'invoice_lines.category_id', '=', 'invoice_line_categories.id')
-            ->where('invoices.status', '!=', 'draft');
+            ->whereNull('invoices.deleted_at')
+            ->whereIn('invoice_lines.invoice_id', $counted);
 
         $byCategory = (clone $base)
             ->selectRaw("COALESCE(invoice_line_categories.name, 'Uncategorized') as category")
