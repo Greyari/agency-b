@@ -17,6 +17,20 @@ class InvoiceLineAttachmentControllerTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // These tests exercise the Azure path; AttachmentStorage only picks Azure when
+        // its credentials are configured.
+        config([
+            'filesystems.attachments' => 'azure',
+            'filesystems.disks.azure.name' => 'teststorage',
+            'filesystems.disks.azure.key' => base64_encode('test-key'),
+            'filesystems.disks.azure.container' => 'agency-invoices',
+        ]);
+    }
+
     private function createInvoiceLine()
     {
         $vessel = AgencyVessel::create(['name' => 'Test Vessel']);

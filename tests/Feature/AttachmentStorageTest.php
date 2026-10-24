@@ -1,0 +1,125 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AgencyVessel;
+use App\Models\InvoiceLine;
+use App\Models\InvoiceLineAttachment;
+use App\Models\PortCall;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Laravel\Passport\Passport;
+use Tests\TestCase;
+
+/**
+ * Where attachments are stored: the disk named by ATTACHMENT_DISK, Azure Blob in
+ * production. Without Azure credentials the private local disk takes over, and files
+ * are then served through a short-lived signed URL instead of a SAS link.
+ */
+class AttachmentStorageTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private InvoiceLine $line;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Storage::fake('azure');
+        Storage::fake('local');
+        Passport::actingAs(User::factory()->create(['role' => 'Finance']));
+
+        $vessel = AgencyVessel::create(['name' => 'MACDOW 5']);
+        $call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MACDOW 5', 'status' => 'ongoing']);
+        $this->line = $call->openDraft(null)->lines()->create(['description' => 'Towing', 'amount' => 46695000]);
+    }
+
+    private function configureAzure(): void
+    {
+        config([
+            'filesystems.disks.azure.name' => 'teststorage',
+            'filesystems.disks.azure.key' => base64_encode('test-key'),
+            'filesystems.disks.azure.container' => 'agency-invoices',
+        ]);
+    }
+
+    private function upload(): InvoiceLineAttachment
+    {
+        $id = $this->postJson("/api/v1/invoice-lines/{$this->line->id}/attachments", [
+            'file' => UploadedFile::fake()->create('receipt.pdf', 10, 'application/pdf'),
+        ])->assertCreated()->json('data.id');
+
+        return InvoiceLineAttachment::findOrFail($id);
+    }
+
+    public function test_attachments_go_to_azure_when_it_is_selected_and_configured(): void
+    {
+        config(['filesystems.attachments' => 'azure']);
+        $this->configureAzure();
+
+        $attachment = $this->upload();
+
+        Storage::disk('azure')->assertExists($attachment->file_path);
+        Storage::disk('local')->assertMissing($attachment->file_path);
+    }
+
+    public function test_attachments_go_to_the_local_disk_when_it_is_selected(): void
+    {
+        config(['filesystems.attachments' => 'local']);
+        $this->configureAzure();
+
+        $attachment = $this->upload();
+
+        Storage::disk('local')->assertExists($attachment->file_path);
+        Storage::disk('azure')->assertMissing($attachment->file_path);
+    }
+
+    public function test_an_unconfigured_azure_falls_back_to_local_with_a_warning(): void
+    {
+        config(['filesystems.attachments' => 'azure', 'filesystems.disks.azure.key' => null]);
+        Log::spy();
+
+        $attachment = $this->upload();
+
+        Storage::disk('local')->assertExists($attachment->file_path);
+        Log::shouldHaveReceived('warning')->withArgs(fn ($message) => str_contains($message, 'ATTACHMENT_DISK'));
+    }
+
+    public function test_a_local_attachment_downloads_through_a_relative_signed_url(): void
+    {
+        config(['filesystems.attachments' => 'local']);
+        $attachment = $this->upload();
+
+        $url = $this->getJson("/api/v1/invoice-line-attachments/{$attachment->id}/download")->assertOk()->json('url');
+
+        $this->assertStringStartsWith('/api/v1/invoice-line-attachments/', $url);
+        $this->assertStringContainsString('signature=', $url);
+
+        $this->get($url)->assertOk();
+    }
+
+    public function test_a_tampered_signed_url_is_refused(): void
+    {
+        config(['filesystems.attachments' => 'local']);
+        $attachment = $this->upload();
+
+        $url = $this->getJson("/api/v1/invoice-line-attachments/{$attachment->id}/download")->json('url');
+
+        $this->get(preg_replace('/signature=\w+/', 'signature=forged', $url))->assertForbidden();
+    }
+
+    public function test_deleting_removes_the_file_from_the_selected_disk(): void
+    {
+        config(['filesystems.attachments' => 'local']);
+        $attachment = $this->upload();
+        Storage::disk('local')->assertExists($attachment->file_path);
+
+        $this->deleteJson("/api/v1/invoice-line-attachments/{$attachment->id}")->assertNoContent();
+
+        Storage::disk('local')->assertMissing($attachment->file_path);
+    }
+}

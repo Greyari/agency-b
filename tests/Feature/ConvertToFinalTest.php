@@ -30,6 +30,12 @@ class ConvertToFinalTest extends TestCase
         parent::setUp();
 
         Storage::fake('azure');
+        config([
+            'filesystems.attachments' => 'azure',
+            'filesystems.disks.azure.name' => 'teststorage',
+            'filesystems.disks.azure.key' => base64_encode('test-key'),
+            'filesystems.disks.azure.container' => 'agency-invoices',
+        ]);
         Passport::actingAs(User::factory()->create(['role' => 'Admin']));
 
         $vessel = AgencyVessel::create(['name' => 'MACDOW 5']);

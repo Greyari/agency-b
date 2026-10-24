@@ -36,6 +36,13 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
     // answered. Public on purpose — see HealthController.
     Route::get('health', HealthController::class)->middleware('throttle:60,1');
 
+    // Attachment bytes when they sit on the local disk. No bearer token: the browser opens
+    // this in a new tab, so the 5-minute signature issued by the authenticated download
+    // endpoint is the credential. Relative, because the URL is built against the SPA origin.
+    Route::get('invoice-line-attachments/{attachment}/file', [InvoiceLineAttachmentController::class, 'file'])
+        ->middleware('signed:relative')
+        ->name('attachments.file');
+
     Route::prefix('auth')->group(function () {
         Route::post('login', [AuthController::class, 'login'])->middleware('throttle:20,1');
         Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:40,1');
