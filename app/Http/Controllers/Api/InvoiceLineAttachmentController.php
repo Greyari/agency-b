@@ -43,10 +43,15 @@ class InvoiceLineAttachmentController extends Controller
 
     public function destroy(InvoiceLineAttachment $attachment)
     {
-        if ($attachment->file_path) {
+        $attachment->delete();
+
+        // A proforma and the final converted from it share stored files, so the file
+        // goes only with the last record that references it.
+        $stillReferenced = InvoiceLineAttachment::where('file_path', $attachment->file_path)->exists();
+
+        if ($attachment->file_path && ! $stillReferenced) {
             Storage::disk('azure')->delete($attachment->file_path);
         }
-        $attachment->delete();
 
         return response()->noContent();
     }

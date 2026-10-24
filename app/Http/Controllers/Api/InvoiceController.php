@@ -200,10 +200,20 @@ class InvoiceController extends Controller
             $final->updated_by = null;
             $final->save();
 
-            $this->replaceLines($final, $invoice->lines->map(fn (InvoiceLine $l) => [
-                'description' => $l->description,
-                'amount' => $l->amount,
-            ])->all());
+            // Copy every line whole: cost and category feed the profit report. Each
+            // attachment gets its own record pointing at the same stored file, which is
+            // only removed once no record references it any more.
+            foreach ($invoice->lines()->with('attachments')->get() as $line) {
+                $copy = $final->lines()->create(
+                    $line->only(['description', 'category_id', 'cost', 'amount', 'sort_order'])
+                );
+
+                foreach ($line->attachments as $attachment) {
+                    $copy->attachments()->create(
+                        $attachment->only(['file_path', 'file_name', 'mime_type', 'size'])
+                    );
+                }
+            }
             $final->recalculateTotal();
 
             return $final;
