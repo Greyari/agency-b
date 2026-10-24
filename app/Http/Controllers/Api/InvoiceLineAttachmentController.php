@@ -24,7 +24,7 @@ class InvoiceLineAttachmentController extends Controller
             'file_path' => $filePath,
             'file_name' => $file->getClientOriginalName(),
             'mime_type' => $file->getClientMimeType(),
-            'size'      => $file->getSize(),
+            'size' => $file->getSize(),
         ]);
 
         return response()->json(['data' => $attachment], 201);

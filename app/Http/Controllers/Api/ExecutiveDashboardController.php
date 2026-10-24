@@ -4,8 +4,8 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
-use App\Models\PortCall;
 use App\Models\InvoiceLine;
+use App\Models\PortCall;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -25,8 +25,8 @@ class ExecutiveDashboardController extends Controller
 
         // 3. Total Profit per month
         $driver = DB::connection()->getDriverName();
-        $monthSelect = $driver === 'sqlite' 
-            ? "STRFTIME('%Y-%m', invoices.invoice_date)" 
+        $monthSelect = $driver === 'sqlite'
+            ? "STRFTIME('%Y-%m', invoices.invoice_date)"
             : "TO_CHAR(invoices.invoice_date, 'YYYY-MM')";
 
         $profitPerMonth = InvoiceLine::query()
@@ -41,8 +41,8 @@ class ExecutiveDashboardController extends Controller
 
         return response()->json([
             'activePortCalls' => $activePortCalls,
-            'unpaidInvoices'  => $unpaidInvoices,
-            'profitPerMonth'  => $profitPerMonth,
+            'unpaidInvoices' => $unpaidInvoices,
+            'profitPerMonth' => $profitPerMonth,
         ]);
     }
 }

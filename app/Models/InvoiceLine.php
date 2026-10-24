@@ -2,13 +2,14 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
-use Illuminate\Database\Eloquent\SoftDeletes;
 
 class InvoiceLine extends BaseModel
 {
     use LogsActivity, SoftDeletes;
+
     protected $fillable = ['invoice_id', 'description', 'amount', 'sort_order', 'category_id', 'cost'];
 
     protected function casts(): array

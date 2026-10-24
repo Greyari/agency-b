@@ -4,11 +4,18 @@ use App\Http\Controllers\Api\AgencyVesselController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\DashboardController;
+use App\Http\Controllers\Api\ExecutiveDashboardController;
+use App\Http\Controllers\Api\ExportController;
 use App\Http\Controllers\Api\HealthController;
+use App\Http\Controllers\Api\InvoiceActivityController;
 use App\Http\Controllers\Api\InvoiceController;
+use App\Http\Controllers\Api\InvoiceLineAttachmentController;
+use App\Http\Controllers\Api\InvoiceLineController;
 use App\Http\Controllers\Api\PortCallController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\UserController;
+use App\Models\InvoiceLineCategory;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -47,7 +54,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         $finance = 'role:Admin,Finance';
 
         Route::get('dashboard', [DashboardController::class, 'index']);
-        Route::get('dashboard/executive', [\App\Http\Controllers\Api\ExecutiveDashboardController::class, 'index'])->middleware($finance);
+        Route::get('dashboard/executive', [ExecutiveDashboardController::class, 'index'])->middleware($finance);
 
         /* ── Clients (local; Ops writes) ──────────────────────────────────── */
         Route::get('clients', [ClientController::class, 'index']);
@@ -65,10 +72,10 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
 
         /* ── Invoices (Finance writes) ────────────────────────────────────── */
         Route::get('invoices/next-number', [InvoiceController::class, 'nextNumber']);
-        Route::get('invoices/export', [\App\Http\Controllers\Api\ExportController::class, 'export']);
+        Route::get('invoices/export', [ExportController::class, 'export']);
         Route::get('invoices', [InvoiceController::class, 'index']);
         Route::get('invoices/{invoice}', [InvoiceController::class, 'show']);
-        Route::get('invoices/{invoice}/activities', [\App\Http\Controllers\Api\InvoiceActivityController::class, 'index']);
+        Route::get('invoices/{invoice}/activities', [InvoiceActivityController::class, 'index']);
         Route::post('invoices', [InvoiceController::class, 'store'])->middleware($finance);
         Route::put('invoices/{invoice}', [InvoiceController::class, 'update'])->middleware($finance);
         Route::post('invoices/{invoice}/status', [InvoiceController::class, 'setStatus'])->middleware($finance);
@@ -81,15 +88,15 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
 
         /* ── PR Requests / Invoice Lines ──────────────────────────────────── */
         // PR writes to port-calls requests (Master Draft)
-        Route::post('port-calls/{portCall}/requests', [\App\Http\Controllers\Api\InvoiceLineController::class, 'storeRequest']);
-        
+        Route::post('port-calls/{portCall}/requests', [InvoiceLineController::class, 'storeRequest']);
+
         // Finance moves or updates lines
-        Route::put('invoice-lines/{invoiceLine}', [\App\Http\Controllers\Api\InvoiceLineController::class, 'update'])->middleware($finance);
+        Route::put('invoice-lines/{invoiceLine}', [InvoiceLineController::class, 'update'])->middleware($finance);
 
         // Attachments for invoice lines
-        Route::post('invoice-lines/{invoiceLine}/attachments', [\App\Http\Controllers\Api\InvoiceLineAttachmentController::class, 'store']);
-        Route::get('invoice-line-attachments/{attachment}/download', [\App\Http\Controllers\Api\InvoiceLineAttachmentController::class, 'downloadUrl']);
-        Route::delete('invoice-line-attachments/{attachment}', [\App\Http\Controllers\Api\InvoiceLineAttachmentController::class, 'destroy']);
+        Route::post('invoice-lines/{invoiceLine}/attachments', [InvoiceLineAttachmentController::class, 'store']);
+        Route::get('invoice-line-attachments/{attachment}/download', [InvoiceLineAttachmentController::class, 'downloadUrl']);
+        Route::delete('invoice-line-attachments/{attachment}', [InvoiceLineAttachmentController::class, 'destroy']);
 
         /* ── Local vessel registry (Ops writes) ───────────────────────────── */
         Route::get('vessels', [AgencyVesselController::class, 'index']);
@@ -99,20 +106,23 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
 
         /* ── Categories (Admin writes) ────────────────────────────────────── */
         Route::get('invoice-line-categories', function () {
-            return response()->json(['data' => \App\Models\InvoiceLineCategory::orderBy('name')->get()]);
+            return response()->json(['data' => InvoiceLineCategory::orderBy('name')->get()]);
         });
-        Route::post('invoice-line-categories', function (Illuminate\Http\Request $request) {
+        Route::post('invoice-line-categories', function (Request $request) {
             $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name']);
-            return response()->json(['data' => \App\Models\InvoiceLineCategory::create($data)], 201);
+
+            return response()->json(['data' => InvoiceLineCategory::create($data)], 201);
         })->middleware($admin);
-        Route::put('invoice-line-categories/{id}', function (Illuminate\Http\Request $request, $id) {
-            $cat = \App\Models\InvoiceLineCategory::findOrFail($id);
-            $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name,' . $id]);
+        Route::put('invoice-line-categories/{id}', function (Request $request, $id) {
+            $cat = InvoiceLineCategory::findOrFail($id);
+            $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name,'.$id]);
             $cat->update($data);
+
             return response()->json(['data' => $cat]);
         })->middleware($admin);
         Route::delete('invoice-line-categories/{id}', function ($id) {
-            \App\Models\InvoiceLineCategory::findOrFail($id)->delete();
+            InvoiceLineCategory::findOrFail($id)->delete();
+
             return response()->noContent();
         })->middleware($admin);
 

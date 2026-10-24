@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineAttachment;
@@ -18,19 +19,20 @@ class InvoiceLineAttachmentControllerTest extends TestCase
 
     private function createInvoiceLine()
     {
-        $vessel = \App\Models\AgencyVessel::create(['name' => 'Test Vessel']);
+        $vessel = AgencyVessel::create(['name' => 'Test Vessel']);
         $portCall = PortCall::create(['vessel_name' => 'Test', 'status' => 'ongoing', 'agency_vessel_id' => $vessel->id]);
         $invoice = Invoice::create([
             'port_call_id' => $portCall->id,
             'invoice_number' => 'INV-1',
             'type' => 'proforma',
             'currency' => 'USD',
-            'total' => 100
+            'total' => 100,
         ]);
+
         return InvoiceLine::create([
             'invoice_id' => $invoice->id,
             'description' => 'Test',
-            'amount' => 100
+            'amount' => 100,
         ]);
     }
 
@@ -53,7 +55,7 @@ class InvoiceLineAttachmentControllerTest extends TestCase
             'invoice_line_id' => $invoiceLine->id,
             'file_name' => 'receipt.jpg',
         ]);
-        
+
         $attachment = InvoiceLineAttachment::first();
         Storage::disk('azure')->assertExists($attachment->file_path);
     }

@@ -10,7 +10,7 @@ use Spatie\Activitylog\Support\LogOptions;
 
 class Invoice extends BaseModel
 {
-    use SoftDeletes, LogsActivity;
+    use LogsActivity, SoftDeletes;
 
     public const TYPES = ['proforma', 'final'];
 

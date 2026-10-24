@@ -225,7 +225,7 @@ class InvoiceController extends Controller
         $newLineIds = [];
 
         foreach ($lines as $i => $line) {
-            if (!empty($line['id'])) {
+            if (! empty($line['id'])) {
                 if (in_array($line['id'], $existingLineIds)) {
                     $invoiceLine = InvoiceLine::find($line['id']);
                     $invoiceLine->update([
@@ -251,7 +251,7 @@ class InvoiceController extends Controller
         }
 
         $linesToDelete = array_diff($existingLineIds, $newLineIds);
-        if (!empty($linesToDelete)) {
+        if (! empty($linesToDelete)) {
             $invoice->lines()->whereIn('id', $linesToDelete)->delete();
         }
     }

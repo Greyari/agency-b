@@ -24,7 +24,7 @@ class InvoiceLineController extends Controller
         // Find the master draft invoice (DRAFT-%)
         $invoice = $portCall->invoices()->where('invoice_number', 'like', 'DRAFT-%')->where('status', 'draft')->first();
 
-        if (!$invoice) {
+        if (! $invoice) {
             return response()->json(['message' => 'Master draft invoice not found.'], 404);
         }
 
@@ -57,7 +57,7 @@ class InvoiceLineController extends Controller
 
         $oldInvoiceId = $invoiceLine->invoice_id;
 
-        $invoiceLine->update(array_filter($data, fn($value) => !is_null($value)));
+        $invoiceLine->update(array_filter($data, fn ($value) => ! is_null($value)));
 
         if (isset($data['invoice_id']) && $data['invoice_id'] !== $oldInvoiceId) {
             // Re-order sorting on new invoice
@@ -68,7 +68,7 @@ class InvoiceLineController extends Controller
             // Recalculate totals
             $newInvoice->recalculateTotal();
             Invoice::find($oldInvoiceId)?->recalculateTotal();
-        } else if (isset($data['amount'])) {
+        } elseif (isset($data['amount'])) {
             $invoiceLine->invoice->recalculateTotal();
         }
 

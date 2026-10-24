@@ -22,14 +22,14 @@ class InvoicesExport implements FromCollection, WithHeadings, WithMapping
             'Currency',
             'Total',
             'Client',
-            'Lines (Category: Amount)'
+            'Lines (Category: Amount)',
         ];
     }
 
     public function map($invoice): array
     {
-        $linesStr = $invoice->lines->map(function($line) {
-            return $line->description . ' (' . ($line->category->name ?? 'Uncategorized') . '): ' . $line->amount;
+        $linesStr = $invoice->lines->map(function ($line) {
+            return $line->description.' ('.($line->category->name ?? 'Uncategorized').'): '.$line->amount;
         })->implode(', ');
 
         return [
@@ -38,7 +38,7 @@ class InvoicesExport implements FromCollection, WithHeadings, WithMapping
             $invoice->currency,
             $invoice->total,
             $invoice->client ? $invoice->client->name : $invoice->billed_to,
-            $linesStr
+            $linesStr,
         ];
     }
 }

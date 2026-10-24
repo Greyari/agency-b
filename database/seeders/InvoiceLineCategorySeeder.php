@@ -2,7 +2,7 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use App\Models\InvoiceLineCategory;
 use Illuminate\Database\Seeder;
 
 class InvoiceLineCategorySeeder extends Seeder
@@ -21,7 +21,7 @@ class InvoiceLineCategorySeeder extends Seeder
         ];
 
         foreach ($categories as $category) {
-            \App\Models\InvoiceLineCategory::firstOrCreate(['name' => $category]);
+            InvoiceLineCategory::firstOrCreate(['name' => $category]);
         }
     }
 }

@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
+use App\Models\InvoiceLine;
 use App\Models\PortCall;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -86,7 +87,7 @@ class InvoiceTest extends TestCase
             ->assertJsonPath('data.total', '500.00')
             ->assertJsonCount(1, 'data.lines');
 
-        $this->assertEquals(1, \App\Models\InvoiceLine::count());
+        $this->assertEquals(1, InvoiceLine::count());
     }
 
     public function test_paid_invoices_are_locked_against_edits(): void

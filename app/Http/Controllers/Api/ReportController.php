@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
+use App\Models\InvoiceLine;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -59,7 +60,7 @@ class ReportController extends Controller
      */
     public function profit(Request $request): JsonResponse
     {
-        $base = \App\Models\InvoiceLine::query()
+        $base = InvoiceLine::query()
             ->join('invoices', 'invoice_lines.invoice_id', '=', 'invoices.id')
             ->leftJoin('invoice_line_categories', 'invoice_lines.category_id', '=', 'invoice_line_categories.id')
             ->where('invoices.status', '!=', 'draft');

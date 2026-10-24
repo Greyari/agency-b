@@ -5,11 +5,13 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\AgencyVessel;
 use App\Models\FollowUp;
+use App\Models\Invoice;
 use App\Models\PortCall;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 /**
@@ -54,9 +56,9 @@ class PortCallController extends Controller
         $call->save();
 
         // Create master draft invoice automatically
-        $invoice = \App\Models\Invoice::create([
+        $invoice = Invoice::create([
             'port_call_id' => $call->id,
-            'invoice_number' => 'DRAFT-' . (string) \Illuminate\Support\Str::uuid(),
+            'invoice_number' => 'DRAFT-'.(string) Str::uuid(),
             'type' => 'proforma',
             'status' => 'draft',
             'currency' => 'USD', // Default

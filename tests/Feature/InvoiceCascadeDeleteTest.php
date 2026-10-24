@@ -2,12 +2,12 @@
 
 namespace Tests\Feature;
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Foundation\Testing\WithFaker;
-use Tests\TestCase;
+use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\PortCall;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
 
 class InvoiceCascadeDeleteTest extends TestCase
 {
@@ -15,7 +15,7 @@ class InvoiceCascadeDeleteTest extends TestCase
 
     public function test_deleting_an_invoice_soft_deletes_its_lines()
     {
-        $vessel = \App\Models\AgencyVessel::create(['name' => 'MV TEST', 'is_active' => true]);
+        $vessel = AgencyVessel::create(['name' => 'MV TEST', 'is_active' => true]);
         $portCall = PortCall::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV TEST',
@@ -44,7 +44,7 @@ class InvoiceCascadeDeleteTest extends TestCase
 
     public function test_restoring_an_invoice_restores_its_lines()
     {
-        $vessel = \App\Models\AgencyVessel::create(['name' => 'MV TEST', 'is_active' => true]);
+        $vessel = AgencyVessel::create(['name' => 'MV TEST', 'is_active' => true]);
         $portCall = PortCall::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV TEST',

@@ -19,7 +19,7 @@ return new class extends Migration
             $table->string('mime_type')->nullable();
             $table->unsignedBigInteger('size')->nullable();
             $table->timestamps();
-            
+
             $table->foreign('invoice_line_id')->references('id')->on('invoice_lines')->cascadeOnDelete();
         });
     }
