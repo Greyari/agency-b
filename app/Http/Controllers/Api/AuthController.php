@@ -55,7 +55,8 @@ class AuthController extends Controller
             ], 429);
         }
 
-        $user = User::where('email', $data['email'])->first();
+        // Case-insensitive: addresses are stored lower-case, but people type them however they like.
+        $user = User::whereRaw('LOWER(email) = ?', [mb_strtolower($data['email'])])->first();
 
         $failure = match (true) {
             $user === null => 'unknown_user',
