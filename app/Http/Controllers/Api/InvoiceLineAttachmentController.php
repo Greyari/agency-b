@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineAttachment;
 use App\Support\AttachmentStorage;
+use App\Support\Audit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\URL;
@@ -33,11 +34,17 @@ class InvoiceLineAttachmentController extends Controller
             'size' => $file->getSize(),
         ]);
 
+        Audit::record(Audit::DATA, 'attachment.uploaded', 'Uploaded an invoice-line attachment', $attachment, $this->describe($attachment), $request->user());
+
         return response()->json(['data' => $attachment], 201);
     }
 
-    public function downloadUrl(InvoiceLineAttachment $attachment)
+    public function downloadUrl(Request $request, InvoiceLineAttachment $attachment)
     {
+        // The signed URL below is how the file leaves the system, so this is the moment to record who asked for it
+        // (the file() route itself carries no user: its signature is the credential).
+        Audit::record(Audit::EXPORT, 'attachment.downloaded', 'Downloaded an invoice-line attachment', $attachment, $this->describe($attachment), $request->user());
+
         // A relative signed URL to file() below, valid for 5 minutes, whatever the disk.
         // The API streams the bytes because the storage account firewall refuses
         // browsers, so a SAS link would not open (owner decision 2026-10-24). Relative so
@@ -54,7 +61,7 @@ class InvoiceLineAttachmentController extends Controller
         return AttachmentStorage::disk()->response($attachment->file_path, $attachment->file_name);
     }
 
-    public function destroy(InvoiceLineAttachment $attachment)
+    public function destroy(Request $request, InvoiceLineAttachment $attachment)
     {
         $line = $attachment->invoiceLine()->withTrashed()->first();
         if ($line && $this->onPaidInvoice($line)) {
@@ -62,6 +69,7 @@ class InvoiceLineAttachmentController extends Controller
         }
 
         $attachment->delete();
+        Audit::record(Audit::DATA, 'attachment.deleted', 'Deleted an invoice-line attachment', $attachment, $this->describe($attachment), $request->user());
 
         // A proforma and the final converted from it share stored files, so the file
         // goes only with the last record that references it.
@@ -72,6 +80,12 @@ class InvoiceLineAttachmentController extends Controller
         }
 
         return response()->noContent();
+    }
+
+    /** What the trail says about a file: its name and size, never its stored path. @return array<string, mixed> */
+    private function describe(InvoiceLineAttachment $attachment): array
+    {
+        return ['file_name' => $attachment->file_name, 'size' => $attachment->size, 'invoice_line_id' => $attachment->invoice_line_id];
     }
 
     /** A paid invoice is a closed record, its receipts included. */
