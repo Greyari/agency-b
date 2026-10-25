@@ -101,7 +101,7 @@ class UserController extends Controller
         // A deactivated operator must lose API access immediately — otherwise
         // their access token stays valid up to 60 min and refreshes for days.
         if ($deactivating) {
-            $this->revokeTokens($user);
+            $this->revokeTokens($user, null, 'deactivated');
         }
 
         return response()->json(['data' => $user]);

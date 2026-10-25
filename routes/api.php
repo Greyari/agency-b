@@ -11,8 +11,10 @@ use App\Http\Controllers\Api\InvoiceActivityController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\InvoiceLineAttachmentController;
 use App\Http\Controllers\Api\InvoiceLineController;
+use App\Http\Controllers\Api\PermissionController;
 use App\Http\Controllers\Api\PortCallController;
 use App\Http\Controllers\Api\ReportController;
+use App\Http\Controllers\Api\SessionController;
 use App\Http\Controllers\Api\UserController;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineCategory;
@@ -24,11 +26,10 @@ use Illuminate\Support\Facades\Route;
 | Agency API v1  (all prefixed with /api/v1)
 |--------------------------------------------------------------------------
 | Self-contained (owner decision 2026-07-15): no Master Data in the request
-| path — clients live in the local `clients` table. Two teams:
-|   · Ops     (Admin+Ops)     — port-call board, follow-ups, clients, vessels
-|   · Finance (Admin+Finance) — invoices
-| Every authenticated role can READ everything (Finance sees the board to know
-| what to invoice; Ops sees invoice status). WRITES are gated per team below.
+| path — clients live in the local `clients` table. Every authenticated role
+| can READ everything; WRITES are gated by capability (`can_do:<capability>`),
+| and which roles hold which capability is config/permissions.php plus the
+| matrix an administrator saves on the Roles screen — see PermissionRegistry.
 */
 
 Route::prefix('v1')->middleware('throttle:api')->group(function () {
@@ -48,72 +49,73 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::post('login', [AuthController::class, 'login'])->middleware('throttle:20,1');
         Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:40,1');
 
-        Route::middleware('auth:api')->group(function () {
+        // Reachable even while a temporary password is still pending: these are how it gets replaced.
+        Route::middleware(['auth:api', 'session.touch'])->group(function () {
             Route::post('logout', [AuthController::class, 'logout']);
             Route::get('me', [AuthController::class, 'me']);
+            Route::put('profile', [AuthController::class, 'updateProfile']);
             Route::post('change-password', [AuthController::class, 'changePassword']);
+
+            Route::get('sessions', [SessionController::class, 'index']);
+            Route::post('sessions/revoke-others', [SessionController::class, 'revokeOthers']);
+            Route::delete('sessions/{session}', [SessionController::class, 'destroy']);
         });
     });
 
-    Route::middleware('auth:api')->group(function () {
-
-        $admin = 'role:Admin';
-        $ops = 'role:Admin,Ops';
-        $finance = 'role:Admin,Finance';
+    Route::middleware(['auth:api', 'session.touch', 'password.changed'])->group(function () {
 
         Route::get('dashboard', [DashboardController::class, 'index']);
-        Route::get('dashboard/executive', [ExecutiveDashboardController::class, 'index'])->middleware($finance);
+        Route::get('dashboard/executive', [ExecutiveDashboardController::class, 'index'])->middleware('can_do:reports.view');
 
-        /* ── Clients (local; Ops writes) ──────────────────────────────────── */
+        /* ── Clients (local) ──────────────────────────────────────────────── */
         Route::get('clients', [ClientController::class, 'index']);
-        Route::post('clients', [ClientController::class, 'store'])->middleware($ops);
-        Route::put('clients/{client}', [ClientController::class, 'update'])->middleware($ops);
-        Route::delete('clients/{client}', [ClientController::class, 'destroy'])->middleware($admin);
+        Route::post('clients', [ClientController::class, 'store'])->middleware('can_do:clients.manage');
+        Route::put('clients/{client}', [ClientController::class, 'update'])->middleware('can_do:clients.manage');
+        Route::delete('clients/{client}', [ClientController::class, 'destroy'])->middleware('can_do:clients.delete');
 
-        /* ── Port calls (Ops writes) ──────────────────────────────────────── */
+        /* ── Port calls ───────────────────────────────────────────────────── */
         Route::get('port-calls', [PortCallController::class, 'index']);
-        Route::post('port-calls', [PortCallController::class, 'store'])->middleware($ops);
-        Route::put('port-calls/{portCall}', [PortCallController::class, 'update'])->middleware($ops);
-        Route::post('port-calls/{portCall}/status', [PortCallController::class, 'setStatus'])->middleware($ops);
-        Route::post('port-calls/{portCall}/follow-ups', [PortCallController::class, 'addFollowUp'])->middleware($ops);
-        Route::delete('port-calls/{portCall}', [PortCallController::class, 'destroy'])->middleware($admin);
+        Route::post('port-calls', [PortCallController::class, 'store'])->middleware('can_do:portcalls.manage');
+        Route::put('port-calls/{portCall}', [PortCallController::class, 'update'])->middleware('can_do:portcalls.manage');
+        Route::post('port-calls/{portCall}/status', [PortCallController::class, 'setStatus'])->middleware('can_do:portcalls.manage');
+        Route::post('port-calls/{portCall}/follow-ups', [PortCallController::class, 'addFollowUp'])->middleware('can_do:portcalls.manage');
+        Route::delete('port-calls/{portCall}', [PortCallController::class, 'destroy'])->middleware('can_do:portcalls.delete');
 
-        /* ── Invoices (Finance writes) ────────────────────────────────────── */
+        /* ── Invoices ─────────────────────────────────────────────────────── */
         Route::get('invoices/next-number', [InvoiceController::class, 'nextNumber']);
         Route::get('invoices/export', [ExportController::class, 'export']);
         Route::get('invoices', [InvoiceController::class, 'index']);
         Route::get('invoices/{invoice}', [InvoiceController::class, 'show']);
         Route::get('invoices/{invoice}/activities', [InvoiceActivityController::class, 'index']);
-        Route::post('invoices', [InvoiceController::class, 'store'])->middleware($finance);
-        Route::put('invoices/{invoice}', [InvoiceController::class, 'update'])->middleware($finance);
-        Route::post('invoices/{invoice}/status', [InvoiceController::class, 'setStatus'])->middleware($finance);
-        Route::post('invoices/{invoice}/convert-to-final', [InvoiceController::class, 'convertToFinal'])->middleware($finance);
-        Route::delete('invoices/{invoice}', [InvoiceController::class, 'destroy'])->middleware($admin);
+        Route::post('invoices', [InvoiceController::class, 'store'])->middleware('can_do:invoices.manage');
+        Route::put('invoices/{invoice}', [InvoiceController::class, 'update'])->middleware('can_do:invoices.manage');
+        Route::post('invoices/{invoice}/status', [InvoiceController::class, 'setStatus'])->middleware('can_do:invoices.manage');
+        Route::post('invoices/{invoice}/convert-to-final', [InvoiceController::class, 'convertToFinal'])->middleware('can_do:invoices.manage');
+        Route::delete('invoices/{invoice}', [InvoiceController::class, 'destroy'])->middleware('can_do:invoices.delete');
 
-        /* ── Revenue & Profit report (Finance) ────────────────────────────── */
-        Route::get('reports/revenue', [ReportController::class, 'revenue'])->middleware($finance);
-        Route::get('reports/profit', [ReportController::class, 'profit'])->middleware($finance);
+        /* ── Revenue & Profit report ──────────────────────────────────────── */
+        Route::get('reports/revenue', [ReportController::class, 'revenue'])->middleware('can_do:reports.view');
+        Route::get('reports/profit', [ReportController::class, 'profit'])->middleware('can_do:reports.view');
 
         /* ── PR Requests / Invoice Lines ──────────────────────────────────── */
         // PR (and Ops, who also raise them) writes requests onto the port call's draft.
-        Route::post('port-calls/{portCall}/requests', [InvoiceLineController::class, 'storeRequest'])->middleware('role:Admin,Ops,PR');
+        Route::post('port-calls/{portCall}/requests', [InvoiceLineController::class, 'storeRequest'])->middleware('can_do:requests.create');
 
         // Finance moves or updates lines
-        Route::put('invoice-lines/{invoiceLine}', [InvoiceLineController::class, 'update'])->middleware($finance);
+        Route::put('invoice-lines/{invoiceLine}', [InvoiceLineController::class, 'update'])->middleware('can_do:invoices.manage');
 
         // Attachments for invoice lines: every team attaches receipts; reading stays open.
-        $attachments = 'role:Admin,Ops,Finance,PR';
-        Route::post('invoice-lines/{invoiceLine}/attachments', [InvoiceLineAttachmentController::class, 'store'])->middleware($attachments);
+        Route::post('invoice-lines/{invoiceLine}/attachments', [InvoiceLineAttachmentController::class, 'store'])->middleware('can_do:attachments.manage');
         Route::get('invoice-line-attachments/{attachment}/download', [InvoiceLineAttachmentController::class, 'downloadUrl']);
-        Route::delete('invoice-line-attachments/{attachment}', [InvoiceLineAttachmentController::class, 'destroy'])->middleware($attachments);
+        Route::delete('invoice-line-attachments/{attachment}', [InvoiceLineAttachmentController::class, 'destroy'])->middleware('can_do:attachments.manage');
 
-        /* ── Local vessel registry (Ops writes) ───────────────────────────── */
+        /* ── Local vessel registry ────────────────────────────────────────── */
         Route::get('vessels', [AgencyVesselController::class, 'index']);
-        Route::post('vessels', [AgencyVesselController::class, 'store'])->middleware($ops);
-        Route::put('vessels/{id}', [AgencyVesselController::class, 'update'])->middleware($admin);
-        Route::delete('vessels/{id}', [AgencyVesselController::class, 'destroy'])->middleware($admin);
+        Route::post('vessels', [AgencyVesselController::class, 'store'])->middleware('can_do:vessels.create');
+        Route::put('vessels/{id}', [AgencyVesselController::class, 'update'])->middleware('can_do:vessels.manage');
+        Route::delete('vessels/{id}', [AgencyVesselController::class, 'destroy'])->middleware('can_do:vessels.manage');
 
-        /* ── Categories (Admin writes) ────────────────────────────────────── */
+        /* ── Categories ───────────────────────────────────────────────────── */
         Route::get('invoice-line-categories', function () {
             return response()->json(['data' => InvoiceLineCategory::orderBy('name')->get()]);
         });
@@ -121,14 +123,14 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name']);
 
             return response()->json(['data' => InvoiceLineCategory::create($data)], 201);
-        })->middleware($admin);
+        })->middleware('can_do:categories.manage');
         Route::put('invoice-line-categories/{id}', function (Request $request, $id) {
             $cat = InvoiceLineCategory::findOrFail($id);
             $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name,'.$id]);
             $cat->update($data);
 
             return response()->json(['data' => $cat]);
-        })->middleware($admin);
+        })->middleware('can_do:categories.manage');
         Route::delete('invoice-line-categories/{id}', function ($id) {
             $category = InvoiceLineCategory::findOrFail($id);
 
@@ -143,11 +145,21 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             $category->delete();
 
             return response()->noContent();
-        })->middleware($admin);
+        })->middleware('can_do:categories.manage');
 
-        /* ── Operator accounts (Admin) ────────────────────────────────────── */
-        Route::get('users', [UserController::class, 'index'])->middleware($admin);
-        Route::post('users', [UserController::class, 'store'])->middleware($admin);
-        Route::put('users/{user}', [UserController::class, 'update'])->middleware($admin);
+        /* ── Role × capability matrix ─────────────────────────────────────── */
+        Route::get('admin/permissions', [PermissionController::class, 'index'])->middleware('can_do:roles.manage');
+        Route::put('admin/permissions', [PermissionController::class, 'update'])->middleware('can_do:roles.manage');
+
+        /* ── Operator accounts ────────────────────────────────────────────── */
+        Route::middleware('can_do:users.manage')->group(function () {
+            Route::get('users', [UserController::class, 'index']);
+            Route::post('users', [UserController::class, 'store']);
+            Route::put('users/{user}', [UserController::class, 'update']);
+
+            Route::get('users/{user}/sessions', [SessionController::class, 'userIndex']);
+            Route::delete('users/{user}/sessions', [SessionController::class, 'userDestroyAll']);
+            Route::delete('users/{user}/sessions/{session}', [SessionController::class, 'userDestroy']);
+        });
     });
 });

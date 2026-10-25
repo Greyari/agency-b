@@ -1,6 +1,8 @@
 <?php
 
-use App\Http\Middleware\EnsureRole;
+use App\Http\Middleware\EnsurePasswordChanged;
+use App\Http\Middleware\EnsurePermission;
+use App\Http\Middleware\TouchSession;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -15,7 +17,9 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
-            'role' => EnsureRole::class,
+            'can_do' => EnsurePermission::class,
+            'password.changed' => EnsurePasswordChanged::class,
+            'session.touch' => TouchSession::class,
         ]);
 
         // Behind App Service and the Static Web Apps linked backend every request arrives from

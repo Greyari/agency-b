@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\Audit;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
@@ -38,6 +39,7 @@ class InvoiceLine extends BaseModel
         return LogOptions::defaults()
             ->logOnly(['amount', 'cost', 'category_id', 'invoice_id'])
             ->logOnlyDirty()
-            ->dontLogEmptyChanges();
+            ->dontLogEmptyChanges()
+            ->useLogName(Audit::DATA);
     }
 }

@@ -1,0 +1,48 @@
+<?php
+
+use App\Models\User;
+
+/*
+|--------------------------------------------------------------------------
+| Capabilities and which roles hold them by default
+|--------------------------------------------------------------------------
+|
+| This file is the SINGLE source of truth for "who may do what": routes ask for a capability
+| (`->middleware('can_do:invoices.manage')`), the SPA gets the caller's capability list from /auth/me and
+| shows the matrix on the Roles screen. Defaults reproduce the owner's two-team model (2026-07-15):
+| Ops runs the board, clients and vessels; Finance runs invoices; PR raises requests; everyone reads everything.
+|
+| An administrator may regrant a capability to another role from the Roles screen; the saved matrix lives in
+| app_settings and overrides these defaults. Two guard rails are not negotiable:
+|   - Admin always holds every capability (the matrix cannot lock the last administrator out);
+|   - `locked` capabilities (user, audit and role administration) are Admin-only and cannot be regranted.
+|
+| `group` and `label` are English fallbacks; the SPA translates by capability key.
+*/
+
+return [
+
+    'roles' => User::ROLES,
+
+    'capabilities' => [
+        'clients.manage' => ['group' => 'Operations', 'label' => 'Create and edit clients', 'roles' => ['Admin', 'Ops']],
+        'clients.delete' => ['group' => 'Operations', 'label' => 'Delete clients', 'roles' => ['Admin']],
+        'portcalls.manage' => ['group' => 'Operations', 'label' => 'Create and edit port calls, follow-ups and status', 'roles' => ['Admin', 'Ops']],
+        'portcalls.delete' => ['group' => 'Operations', 'label' => 'Delete port calls', 'roles' => ['Admin']],
+        'requests.create' => ['group' => 'Operations', 'label' => 'Raise PR requests on a port call', 'roles' => ['Admin', 'Ops', 'PR']],
+        'vessels.create' => ['group' => 'Operations', 'label' => 'Add vessels', 'roles' => ['Admin', 'Ops']],
+        'vessels.manage' => ['group' => 'Operations', 'label' => 'Edit and delete vessels', 'roles' => ['Admin']],
+
+        'invoices.manage' => ['group' => 'Finance', 'label' => 'Create and edit invoices, lines and status', 'roles' => ['Admin', 'Finance']],
+        'invoices.delete' => ['group' => 'Finance', 'label' => 'Delete invoices', 'roles' => ['Admin']],
+        'attachments.manage' => ['group' => 'Finance', 'label' => 'Upload and delete invoice-line attachments', 'roles' => ['Admin', 'Ops', 'Finance', 'PR']],
+        'reports.view' => ['group' => 'Finance', 'label' => 'View revenue, profit and executive reports', 'roles' => ['Admin', 'Finance']],
+
+        'categories.manage' => ['group' => 'Reference data', 'label' => 'Manage invoice-line categories', 'roles' => ['Admin']],
+
+        'users.manage' => ['group' => 'Administration', 'label' => 'Manage users, sessions, imports and batch actions', 'roles' => ['Admin'], 'locked' => true],
+        'audit.view' => ['group' => 'Administration', 'label' => 'View and export the audit trail', 'roles' => ['Admin'], 'locked' => true],
+        'roles.manage' => ['group' => 'Administration', 'label' => 'View and edit the role permission matrix', 'roles' => ['Admin'], 'locked' => true],
+    ],
+
+];

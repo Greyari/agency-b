@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Support\Audit;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Str;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * One vessel attendance, mirroring the tracker's lifecycle:
@@ -13,7 +16,17 @@ use Illuminate\Support\Str;
  */
 class PortCall extends BaseModel
 {
-    use SoftDeletes;
+    use LogsActivity, SoftDeletes;
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly(['vessel_name', 'owner_id', 'owner_name', 'status', 'eta', 'etd', 'location', 'superintendent', 'pic_internal', 'notes'])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName(Audit::DATA)
+            ->setDescriptionForEvent(fn (string $event) => "Port call {$event}");
+    }
 
     public const STATUSES = ['enquiry', 'ongoing', 'departed', 'lost'];
 

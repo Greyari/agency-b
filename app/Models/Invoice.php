@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\Audit;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -99,7 +100,8 @@ class Invoice extends BaseModel
         return LogOptions::defaults()
             ->logOnly(['status', 'total'])
             ->logOnlyDirty()
-            ->dontLogEmptyChanges();
+            ->dontLogEmptyChanges()
+            ->useLogName(Audit::DATA);
     }
 
     protected static function booted(): void

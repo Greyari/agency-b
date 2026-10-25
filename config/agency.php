@@ -45,4 +45,34 @@ return [
     // container entrypoint). It is not a secret, just proof the run was meant.
     'import_confirm_token' => 'import-ast-samples-2026',
 
+    /*
+    |--------------------------------------------------------------------------
+    | Approximate location of a sign-in (active sessions screen)
+    |--------------------------------------------------------------------------
+    |
+    | Offline only: an address is never sent to an external service. To enable place names, install
+    | `geoip2/geoip2` and point GEOIP_DATABASE_PATH at a MaxMind GeoLite2-City .mmdb file. Without them a
+    | public address shows as "Unknown"; private/loopback addresses always show as "Internal network".
+    */
+    'geoip' => [
+        'database' => env('GEOIP_DATABASE_PATH'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Audit trail
+    |--------------------------------------------------------------------------
+    |
+    | Retention is editable by an administrator (app_settings); these are the defaults used until they save one.
+    | Rows older than the retention are written to a compressed archive file on the attachments disk and then
+    | removed by `audit:archive` (scheduled daily). Admin actions are kept longer than ordinary activity.
+    */
+    'audit' => [
+        'retention_days' => (int) env('AUDIT_RETENTION_DAYS', 365),
+        'admin_retention_days' => (int) env('AUDIT_ADMIN_RETENTION_DAYS', 1095),
+        'archive_path' => 'audit-archive',
+        // Exports above this many rows are built by a queued job instead of inside the request.
+        'sync_export_limit' => 2000,
+    ],
+
 ];
