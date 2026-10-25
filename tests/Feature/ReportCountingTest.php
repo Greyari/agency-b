@@ -134,6 +134,26 @@ class ReportCountingTest extends TestCase
         $this->assertEquals(900, $month['profit']);
     }
 
+    public function test_unpaid_counts_a_proforma_and_its_sent_final_once(): void
+    {
+        $this->invoice('0354/AST.INV/IV/2026', 'proforma', 'sent', 1000, 300);
+        $this->invoice('0354/AST.INV/IV/2026', 'final', 'sent', 1200, 300);
+
+        $this->getJson('/api/v1/dashboard')->assertOk()->assertJsonPath('unpaidInvoices', 1);
+        $this->getJson('/api/v1/dashboard/executive')->assertOk()->assertJsonPath('unpaidInvoices', 1);
+    }
+
+    public function test_unpaid_counts_the_final_when_the_proforma_was_paid_as_a_deposit(): void
+    {
+        $this->invoice('0354/AST.INV/IV/2026', 'proforma', 'paid', 1000, 300);
+        $this->invoice('0354/AST.INV/IV/2026', 'final', 'sent', 1200, 300);
+
+        $this->getJson('/api/v1/dashboard')->assertOk()->assertJsonPath('unpaidInvoices', 1);
+
+        // Known limit: outstanding is the whole final, the paid proforma is not deducted.
+        $this->assertEquals(1200, $this->usdRevenue()['outstanding']);
+    }
+
     public function test_the_executive_dashboard_buckets_an_undated_invoice_by_sent_at(): void
     {
         $this->invoice('0001/AST.INV/V/2026', 'proforma', 'sent', 500, 100, [

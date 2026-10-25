@@ -19,8 +19,8 @@ class ExecutiveDashboardController extends Controller
         // 1. Count of Active Port Calls (enquiry, ongoing)
         $activePortCalls = PortCall::whereIn('status', ['enquiry', 'ongoing'])->count();
 
-        // 2. Count of Unpaid Invoices (sent)
-        $unpaidInvoices = Invoice::where('status', 'sent')->count();
+        // 2. Count of Unpaid Invoices (sent), counted like the revenue report
+        $unpaidInvoices = Invoice::countedAsRevenue()->where('invoices.status', 'sent')->count();
 
         // 3. Total Profit per month, over the same invoices the revenue report counts
         // and bucketed by the same report date.

@@ -21,7 +21,9 @@ class DashboardController extends Controller
             // has a line.
             'uninvoiced' => PortCall::where('status', 'departed')
                 ->whereDoesntHave('invoices', fn ($q) => $q->has('lines'))->count(),
-            'unpaidInvoices' => Invoice::where('status', 'sent')->count(),
+            // Same rule as the revenue report: a proforma superseded by its final is not
+            // a second receivable.
+            'unpaidInvoices' => Invoice::countedAsRevenue()->where('invoices.status', 'sent')->count(),
             'draftInvoices' => Invoice::where('status', 'draft')->has('lines')->count(),
         ]);
     }
