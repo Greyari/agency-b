@@ -87,6 +87,41 @@ Catatan: Azure sudah pernah di-seed (2026-09-14) dengan versi seeder lama, jadi
 `admin@`, `ops@` dan `finance@agency.local` mungkin sudah ada di `db_agency`. Seeder baru tidak
 menghapusnya — nonaktifkan lewat halaman Users bila tidak dipakai.
 
+## Impor data invoice (sekali jalan)
+
+Dua invoice asli PT. AST — `0376/AST.INV/V/2026` (MACDOW 5, proforma, IDR 290.640.220) dan
+`0354/AST.INV/V/2026` (TAHA ASSAFA, final, USD 69.539,66) — diimpor dari workbook Excel-nya oleh
+`php artisan agency:import-sample-data`. Daftar invoice, sheet, nomor, tipe dan status ada di
+`config/agency.php`; isi (klien, kapal, baris) dibaca dari file. Workbook berisi data pribadi
+(nama kru, pasien) dan **tidak pernah masuk git**: dibaca dari Blob `agency-invoices/imports/`.
+
+**Deviasi dari D9** (disetujui owner 2026-10-25): impor ini dipicu dari entrypoint container
+lewat `IMPORT_CONFIRM`, karena image tidak punya sshd untuk menjalankan perintah manual.
+
+Urutan:
+
+1. **Backup database dulu.** Pastikan backup otomatis `psq-bt-apps` aktif, lalu buat backup
+   on-demand sebelum `IMPORT_CONFIRM` diisi.
+2. Pastikan prasyarat lampiran di atas sudah ada (container `agency-invoices`, aturan jaringan
+   subnet `snet-app-bt-apps`, setting `ATTACHMENT_DISK`/`AZURE_STORAGE_*`).
+3. Unggah kedua file dengan nama persis seperti di `config/agency.php` ke
+   `agency-invoices/imports/`. Firewall `sabtapps` menolak semua kecuali satu IP: **tambahkan IP
+   Anda sementara** di networking storage account saat mengunggah, lalu hapus lagi.
+4. Isi App Setting `IMPORT_CONFIRM=import-ast-samples-2026` dan restart app. Entrypoint
+   menjalankan impor setelah migrasi, dengan batas waktu 60 detik.
+5. Cek log container: `[IMPORT] … lines, total …` per invoice, atau `[IMPORT-ERROR] …`.
+   Kegagalan, timeout, maupun nilai `IMPORT_CONFIRM` yang salah **tidak** mematikan container —
+   app tetap menyala, jadi baca lognya.
+6. **Hapus `IMPORT_CONFIRM`** setelah data masuk. Menjalankan ulang aman (invoice yang sudah ada,
+   termasuk yang dihapus Finance, dilewati; klien/kapal yang sudah ada tidak ditimpa), tapi
+   tidak ada alasan membiarkannya.
+7. File di `imports/` boleh dihapus setelah impor selesai.
+
+Yang diimpor hanya isi file: baris dengan tanggal Excel di awal deskripsi (`[07.04.2026] …`),
+cost 0 dan tanpa kategori — Finance yang mengisinya. Status kedua invoice `sent` (aturan owner
+"jika ragu, pakai sent"); port call `departed` tanpa ETA/ETD/lokasi. Ekstensi PHP `zip` yang
+dibutuhkan pembaca Excel ada di image (`docker-php-ext-install … zip …` di `Dockerfile`).
+
 ## Rollback
 
 Tidak ada rollback otomatis: saat gerbang health gagal, migrasi biasanya sudah jalan, dan image

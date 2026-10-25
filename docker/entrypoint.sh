@@ -21,6 +21,16 @@ if [ "${RUN_MIGRATIONS:-0}" = "1" ]; then
     php artisan migrate --force
 fi
 
+# One-off import of the real PT. AST invoices from Blob agency-invoices/imports/ (see
+# DEPLOYMENT.md, "Impor data invoice"). Runs only while IMPORT_CONFIRM is set; remove the
+# setting once the data is in. Never stops the app from starting: a failure, a timeout or a
+# wrong IMPORT_CONFIRM is logged with [IMPORT-ERROR] and boot carries on. Deliberate
+# deviation from D9 (no automatic seeding), approved by the owner 2026-10-25.
+if [ -n "${IMPORT_CONFIRM:-}" ]; then
+    timeout 60 php artisan agency:import-sample-data --confirm="$IMPORT_CONFIRM" \
+        || echo "[IMPORT-ERROR] agency:import-sample-data failed or timed out (exit $?); the app starts anyway."
+fi
+
 # The password-grant client, with the id and secret taken from the environment. Without a
 # matching oauth_clients row /up stays green and every login fails. Idempotent.
 if [ -n "${PASSPORT_PASSWORD_CLIENT_ID:-}" ]; then
