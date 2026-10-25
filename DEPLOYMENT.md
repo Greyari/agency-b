@@ -87,6 +87,35 @@ Catatan: Azure sudah pernah di-seed (2026-09-14) dengan versi seeder lama, jadi
 `admin@`, `ops@` dan `finance@agency.local` mungkin sudah ada di `db_agency`. Seeder baru tidak
 menghapusnya — nonaktifkan lewat halaman Users bila tidak dipakai.
 
+## Rilis 2026-10-26: sesi aktif, matriks izin, audit trail
+
+Semua migrasi additive dan jalan dari entrypoint (`users.phone/locale/must_change_password`,
+`auth_sessions`, `app_settings`, kolom `ip_address`/`user_agent` + indeks di `activity_log`,
+`audit_exports`). Perilaku lama tidak berubah sampai administrator mengubahnya: matriks izin default
+sama persis dengan model dua-tim sebelumnya; login lama tetap sah.
+
+- **Scheduler dan queue worker sekarang menyala** (`docker/supervisord.conf`: `schedule:work` dan
+  `queue:work`, dua proses PHP kecil tambahan di plan B2). Dipakai untuk `audit:archive` (harian 02:30)
+  dan ekspor audit besar. Tanpa worker, ekspor di atas `agency.audit.sync_export_limit` baris
+  tertahan di status `queued` tanpa error. Tetap hanya aman untuk **satu instance**.
+- **IP di daftar sesi dan jejak audit** berasal dari `X-Forwarded-For`, jadi `TRUSTED_PROXIES=*`
+  (di atas) wajib ada; tanpa itu semua orang tampil dengan alamat proxy.
+- Lokasi sesi: alamat privat tampil "Jaringan internal"; alamat publik "Tidak diketahui" kecuali server
+  punya database GeoIP lokal (`geoip2/geoip2` belum terpasang + `GEOIP_DATABASE_PATH`). Tidak ada IP
+  yang dikirim ke layanan luar.
+- Arsip dan ekspor audit ditulis ke disk lampiran (`audit-archive/`, `audit-exports/` di container
+  `agency-invoices`). Prasyarat yang sama dengan lampiran invoice: container dan aturan jaringan
+  `sabtapps` — **belum ada** (tindakan owner).
+- Retensi awal: `AUDIT_RETENTION_DAYS` (365) dan `AUDIT_ADMIN_RETENTION_DAYS` (1095), hanya default; admin
+  mengubahnya di halaman Audit trail. `audit:archive` menghapus baris hanya setelah berkas arsipnya ada.
+- Sign-in yang sudah ada sebelum rilis dicatat sebagai sesi pada request berikutnya (tidak ada yang
+  dikeluarkan). Aturan password baru (min. 10, huruf besar+kecil, angka) hanya berlaku untuk password yang
+  dipilih setelah rilis; password buatan admin (buat, ubah, reset, impor) bersifat sementara dan memaksa
+  ganti di login berikutnya.
+- Login kini tidak peka huruf besar/kecil dan duplikat email dicek tanpa peduli huruf. Data lama bisa saja
+  sudah punya dua akun yang beda huruf saja — cek sebelum rilis:
+  `SELECT lower(email), count(*) FROM users GROUP BY 1 HAVING count(*) > 1;`
+
 ## Impor data invoice (sekali jalan)
 
 Dua invoice asli PT. AST — `0376/AST.INV/V/2026` (MACDOW 5, proforma, IDR 290.640.220) dan

@@ -24,7 +24,8 @@ final class UserAgentParser
             ['Edge', '/\bEdg(?:e|A|iOS)?\/(\d+)/'],
             ['Opera', '/\b(?:OPR|Opera)\/(\d+)/'],
             ['Firefox', '/\b(?:Firefox|FxiOS)\/(\d+)/'],
-            ['Chrome', '/\b(?:Chrome|CriOS)\/(\d+)/'],
+            // Headless Chrome (automated tests, some monitoring) says HeadlessChrome/130: still Chrome.
+            ['Chrome', '/(?:\b|Headless)(?:Chrome|CriOS)\/(\d+)/'],
             ['Safari', '/\bVersion\/(\d+)[\d.]*.*Safari\//'],
             ['curl', '/^curl\/(\d+)/'],
         ];
