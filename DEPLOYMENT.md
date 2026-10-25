@@ -80,27 +80,6 @@ Akun operator (`admin@agency.local`, `ops@`, `finance@`, `pr@`) dibuat oleh `Age
 3. Password awal ada di Key Vault (`agency-seed-user-password`); ganti lewat aplikasi segera
    setelah login pertama.
 
-## Data demo
-
-Untuk walkthrough, bukan data asli. **Tidak** dipanggil `DatabaseSeeder` maupun entrypoint;
-hanya lewat perintah manual:
-
-```bash
-php artisan agency:seed-demo            # 3 port call dari sample-invoice + akun pr@ bila belum ada
-php artisan agency:purge-demo --dry-run # lihat apa yang akan dihapus
-php artisan agency:purge-demo           # hapus permanen sebelum go-live
-```
-
-- Di `APP_ENV=production` keduanya menolak tanpa `--force`, lalu tetap minta konfirmasi `yes`.
-- Idempotent: job yang sudah ada dilewati. Penanda: `created_by = demo-seed`; nomor invoice
-  berawalan `DEMO-`, jadi tidak bentrok dengan penomoran AST.INV asli.
-- `agency:purge-demo` menghapus port call demo beserta semua yang menempel padanya (invoice,
-  line, lampiran + filenya, follow-up, activity log), termasuk yang ditambahkan selama demo.
-  Client/vessel demo yang sudah dipakai data asli dibiarkan dan dilaporkan. Kategori dan akun
-  user tidak disentuh.
-- Akun `pr@agency.local` yang dibuat `agency:seed-demo` mendapat password acak yang hanya
-  dicetak sekali di output perintah.
-
 ## Rollback
 
 Tidak ada rollback otomatis: saat gerbang health gagal, migrasi biasanya sudah jalan, dan image
