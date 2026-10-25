@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Concerns\ParsesLookupParams;
 use App\Http\Controllers\Controller;
 use App\Models\AgencyVessel;
 use App\Models\FollowUp;
@@ -19,9 +20,18 @@ use Illuminate\Validation\Rule;
  */
 class PortCallController extends Controller
 {
+    use ParsesLookupParams;
+
+    /**
+     * `status` takes one status or a comma list (`ongoing,departed`). `compact=1` skips the follow-up and
+     * invoice relations the board needs, which a dropdown does not. `ids` returns exactly those calls,
+     * whatever their status, so a dropdown can label a saved value that is not on its current page.
+     */
     public function index(Request $request): JsonResponse
     {
-        $query = PortCall::query()->with([
+        $compact = $request->boolean('compact');
+
+        $query = PortCall::query()->with($compact ? ['vessel:id,name,flag,grt'] : [
             'vessel:id,name,flag,grt',
             'followUps',
             // lines_count lets the board tell an untouched master draft from real work.
@@ -30,8 +40,10 @@ class PortCallController extends Controller
                 ->withCount('lines'),
         ]);
 
-        if ($status = $request->input('status')) {
-            $query->where('status', $status);
+        if (($ids = $this->idList($request)) !== null) {
+            $query->whereIn('id', $ids);
+        } elseif ($status = $request->input('status')) {
+            $query->whereIn('status', array_map('trim', explode(',', (string) $status)));
         }
 
         if ($search = $request->input('search')) {
@@ -41,9 +53,10 @@ class PortCallController extends Controller
                 ->orWhereLike('superintendent', "%{$search}%"));
         }
 
+        // `id` as a tiebreaker: calls often share an ETA, and a page boundary must not repeat or skip a row.
         return response()->json(
-            $query->orderByRaw('eta DESC NULLS LAST')
-                ->paginate(min($request->integer('perPage', 25), 200))
+            $query->orderByRaw('eta DESC NULLS LAST')->orderBy('id')
+                ->paginate($this->perPage($request, 25, $compact ? 100 : 200))
         );
     }
 

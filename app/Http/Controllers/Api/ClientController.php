@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Concerns\ParsesLookupParams;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\PortCall;
@@ -16,11 +17,20 @@ use Illuminate\Validation\ValidationException;
  */
 class ClientController extends Controller
 {
+    use ParsesLookupParams;
+
+    /**
+     * No paging parameters → the whole list as `{data}` (the Clients page). `perPage`/`page` → a paginator,
+     * which is what the searchable dropdowns use. `ids` returns exactly those rows (activeOnly does not
+     * apply) so a dropdown can label a saved value that is not on its current page.
+     */
     public function index(Request $request): JsonResponse
     {
         $query = Client::query();
 
-        if ($request->boolean('activeOnly')) {
+        if (($ids = $this->idList($request)) !== null) {
+            $query->whereIn('id', $ids);
+        } elseif ($request->boolean('activeOnly')) {
             $query->where('is_active', true);
         }
 
@@ -31,7 +41,14 @@ class ClientController extends Controller
                 ->orWhereLike('contact_name', "%{$search}%"));
         }
 
-        return response()->json(['data' => $query->orderBy('name')->get()]);
+        // `id` as a tiebreaker keeps page boundaries stable when two clients share a name.
+        $query->orderBy('name')->orderBy('id');
+
+        if ($this->wantsPaging($request)) {
+            return response()->json($query->paginate($this->perPage($request)));
+        }
+
+        return response()->json(['data' => $query->get()]);
     }
 
     public function store(Request $request): JsonResponse
