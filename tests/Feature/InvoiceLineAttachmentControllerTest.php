@@ -25,8 +25,8 @@ class InvoiceLineAttachmentControllerTest extends TestCase
         // its credentials are configured.
         config([
             'filesystems.attachments' => 'azure',
-            'filesystems.disks.azure.name' => 'teststorage',
-            'filesystems.disks.azure.key' => base64_encode('test-key'),
+            'filesystems.disks.azure.account_name' => 'teststorage',
+            'filesystems.disks.azure.account_key' => base64_encode('test-key'),
             'filesystems.disks.azure.container' => 'agency-invoices',
         ]);
     }

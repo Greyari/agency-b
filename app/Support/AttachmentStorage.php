@@ -46,7 +46,7 @@ class AttachmentStorage
         $azure = (array) config('filesystems.disks.azure', []);
 
         $credentials = filled($azure['connection_string'] ?? null)
-            || (filled($azure['name'] ?? null) && filled($azure['key'] ?? null));
+            || (filled($azure['account_name'] ?? null) && filled($azure['account_key'] ?? null));
 
         return $credentials && filled($azure['container'] ?? null);
     }

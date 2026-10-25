@@ -7,6 +7,8 @@ use App\Models\InvoiceLine;
 use App\Models\InvoiceLineAttachment;
 use App\Models\PortCall;
 use App\Models\User;
+use App\Support\AttachmentStorage;
+use AzureOss\Storage\BlobLaravel\AzureStorageBlobAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Log;
@@ -41,10 +43,75 @@ class AttachmentStorageTest extends TestCase
     private function configureAzure(): void
     {
         config([
-            'filesystems.disks.azure.name' => 'teststorage',
-            'filesystems.disks.azure.key' => base64_encode('test-key'),
+            'filesystems.disks.azure.account_name' => 'teststorage',
+            'filesystems.disks.azure.account_key' => base64_encode('test-key'),
             'filesystems.disks.azure.container' => 'agency-invoices',
         ]);
+    }
+
+    /**
+     * config/filesystems.php evaluated against the given environment, as config:cache
+     * does at container start.
+     *
+     * @param  array<string, string>  $env
+     * @return array<string, mixed>
+     */
+    private function azureDiskFor(array $env): array
+    {
+        foreach ($env as $key => $value) {
+            putenv("{$key}={$value}");
+            $_ENV[$key] = $_SERVER[$key] = $value;
+        }
+
+        try {
+            return (require config_path('filesystems.php'))['disks']['azure'];
+        } finally {
+            foreach (array_keys($env) as $key) {
+                putenv($key);
+                unset($_ENV[$key], $_SERVER[$key]);
+            }
+        }
+    }
+
+    public function test_the_azure_disk_authenticates_with_the_account_key(): void
+    {
+        $disk = $this->azureDiskFor([
+            'AZURE_STORAGE_NAME' => 'sabtapps', 'AZURE_STORAGE_KEY' => 'a2V5', 'AZURE_STORAGE_CONTAINER' => 'agency-invoices',
+        ]);
+
+        $this->assertSame('azure-storage-blob', $disk['driver']);
+        $this->assertSame('shared_key', $disk['credential']);
+        $this->assertSame(['sabtapps', 'a2V5', 'agency-invoices'], [$disk['account_name'], $disk['account_key'], $disk['container']]);
+        $this->assertArrayNotHasKey('connection_string', $disk);
+    }
+
+    public function test_the_azure_disk_prefers_a_connection_string_and_sends_nothing_else(): void
+    {
+        // The driver refuses a connection string combined with an account name or key.
+        $disk = $this->azureDiskFor([
+            'AZURE_STORAGE_CONNECTION_STRING' => 'DefaultEndpointsProtocol=https;AccountName=sabtapps;AccountKey=a2V5',
+            'AZURE_STORAGE_NAME' => 'sabtapps', 'AZURE_STORAGE_KEY' => 'a2V5',
+        ]);
+
+        $this->assertSame('azure-storage-blob', $disk['driver']);
+        $this->assertArrayHasKey('connection_string', $disk);
+        $this->assertArrayNotHasKey('account_name', $disk);
+        $this->assertArrayNotHasKey('account_key', $disk);
+        $this->assertArrayNotHasKey('credential', $disk);
+    }
+
+    public function test_a_configured_azure_disk_is_built_by_the_azure_oss_driver(): void
+    {
+        config([
+            'filesystems.attachments' => 'azure',
+            'filesystems.disks.azure' => [
+                'driver' => 'azure-storage-blob', 'container' => 'agency-invoices',
+                'credential' => 'shared_key', 'account_name' => 'teststorage', 'account_key' => base64_encode('test-key'),
+            ],
+        ]);
+        Storage::forgetDisk('azure'); // drop the fake from setUp
+
+        $this->assertInstanceOf(AzureStorageBlobAdapter::class, AttachmentStorage::disk());
     }
 
     private function upload(): InvoiceLineAttachment
@@ -96,7 +163,7 @@ class AttachmentStorageTest extends TestCase
 
     public function test_an_unconfigured_azure_falls_back_to_local_with_a_warning(): void
     {
-        config(['filesystems.attachments' => 'azure', 'filesystems.disks.azure.key' => null]);
+        config(['filesystems.attachments' => 'azure', 'filesystems.disks.azure.account_key' => null]);
         Log::spy();
 
         $attachment = $this->upload();
@@ -109,8 +176,8 @@ class AttachmentStorageTest extends TestCase
     {
         config([
             'filesystems.attachments' => 'azure',
-            'filesystems.disks.azure.name' => null,
-            'filesystems.disks.azure.key' => null,
+            'filesystems.disks.azure.account_name' => null,
+            'filesystems.disks.azure.account_key' => null,
             'filesystems.disks.azure.connection_string' => 'DefaultEndpointsProtocol=https;AccountName=teststorage;AccountKey=dGVzdA==',
             'filesystems.disks.azure.container' => 'agency-invoices',
         ]);

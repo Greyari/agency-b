@@ -67,14 +67,19 @@ return [
             'report' => false,
         ],
 
+        // azure-oss/storage-blob-laravel. A connection string, or else the account name and
+        // key; never both, because the driver refuses a connection string combined with
+        // an account name or key.
         'azure' => [
-            'driver' => 'azure',
-            'name' => env('AZURE_STORAGE_NAME'),
-            'key' => env('AZURE_STORAGE_KEY'),
+            'driver' => 'azure-storage-blob',
             'container' => env('AZURE_STORAGE_CONTAINER'),
-            'url' => env('AZURE_STORAGE_URL'),
-            'prefix' => null,
-            'connection_string' => env('AZURE_STORAGE_CONNECTION_STRING'),
+            ...(filled(env('AZURE_STORAGE_CONNECTION_STRING'))
+                ? ['connection_string' => env('AZURE_STORAGE_CONNECTION_STRING')]
+                : [
+                    'credential' => 'shared_key',
+                    'account_name' => env('AZURE_STORAGE_NAME'),
+                    'account_key' => env('AZURE_STORAGE_KEY'),
+                ]),
         ],
 
     ],

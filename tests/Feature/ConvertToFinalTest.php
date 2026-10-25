@@ -32,8 +32,8 @@ class ConvertToFinalTest extends TestCase
         Storage::fake('azure');
         config([
             'filesystems.attachments' => 'azure',
-            'filesystems.disks.azure.name' => 'teststorage',
-            'filesystems.disks.azure.key' => base64_encode('test-key'),
+            'filesystems.disks.azure.account_name' => 'teststorage',
+            'filesystems.disks.azure.account_key' => base64_encode('test-key'),
             'filesystems.disks.azure.container' => 'agency-invoices',
         ]);
         Passport::actingAs(User::factory()->create(['role' => 'Admin']));
