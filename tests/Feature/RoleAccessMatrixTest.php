@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
+use App\Models\AuditExport;
 use App\Models\AuthSession;
 use App\Models\Client;
 use App\Models\InvoiceLine;
@@ -86,10 +87,22 @@ class RoleAccessMatrixTest extends TestCase
         ['PUT', 'invoice-line-categories/{category}', self::ADMIN],
         ['DELETE', 'invoice-line-categories/{category}', self::ADMIN],
 
+        ['GET', 'audit/logs', self::ADMIN],
+        ['GET', 'audit/events', self::ADMIN],
+        ['POST', 'audit/exports', self::ADMIN],
+        ['GET', 'audit/exports/{export}', self::ADMIN],
+        ['GET', 'audit/exports/{export}/download', self::ADMIN],
+        ['GET', 'audit/settings', self::ADMIN],
+        ['PUT', 'audit/settings', self::ADMIN],
+
         ['GET', 'admin/permissions', self::ADMIN],
         ['PUT', 'admin/permissions', self::ADMIN],
 
         ['GET', 'users', self::ADMIN],
+        ['GET', 'users/export', self::ADMIN],
+        ['GET', 'users/import/template', self::ADMIN],
+        ['POST', 'users/import', self::ADMIN],
+        ['POST', 'users/batch', self::ADMIN],
         ['POST', 'users', self::ADMIN],
         ['PUT', 'users/{user}', self::ADMIN],
         ['GET', 'users/{user}/sessions', self::ADMIN],
@@ -189,6 +202,7 @@ class RoleAccessMatrixTest extends TestCase
         $category = InvoiceLineCategory::create(['name' => 'Fx Category '.Str::random(6)]);
         $subject = User::factory()->create(['role' => 'Ops']);
         $session = AuthSession::create(['user_id' => $subject->id, 'access_token_id' => Str::random(40), 'last_active_at' => now()]);
+        $export = AuditExport::create(['user_id' => $subject->id, 'format' => 'csv', 'scope' => 'activity', 'status' => 'queued']);
 
         return [
             '{client}' => $client->id,
@@ -200,6 +214,7 @@ class RoleAccessMatrixTest extends TestCase
             '{category}' => $category->id,
             '{user}' => (string) $subject->id,
             '{session}' => $session->id,
+            '{export}' => $export->id,
         ];
     }
 

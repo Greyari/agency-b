@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AgencyVesselController;
+use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\DashboardController;
@@ -15,7 +16,9 @@ use App\Http\Controllers\Api\PermissionController;
 use App\Http\Controllers\Api\PortCallController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\SessionController;
+use App\Http\Controllers\Api\UserBatchController;
 use App\Http\Controllers\Api\UserController;
+use App\Http\Controllers\Api\UserImportController;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineCategory;
 use Illuminate\Http\Request;
@@ -147,12 +150,29 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             return response()->noContent();
         })->middleware('can_do:categories.manage');
 
+        /* ── Audit trail (read-only: no route updates or deletes a row) ───── */
+        Route::middleware('can_do:audit.view')->prefix('audit')->group(function () {
+            Route::get('logs', [AuditLogController::class, 'index']);
+            Route::get('events', [AuditLogController::class, 'events']);
+            Route::post('exports', [AuditLogController::class, 'export']);
+            Route::get('exports/{export}', [AuditLogController::class, 'exportStatus']);
+            Route::get('exports/{export}/download', [AuditLogController::class, 'exportDownload']);
+            Route::get('settings', [AuditLogController::class, 'settings']);
+            Route::put('settings', [AuditLogController::class, 'updateSettings']);
+        });
+
         /* ── Role × capability matrix ─────────────────────────────────────── */
         Route::get('admin/permissions', [PermissionController::class, 'index'])->middleware('can_do:roles.manage');
         Route::put('admin/permissions', [PermissionController::class, 'update'])->middleware('can_do:roles.manage');
 
         /* ── Operator accounts ────────────────────────────────────────────── */
         Route::middleware('can_do:users.manage')->group(function () {
+            // Fixed paths before anything that could read them as an id.
+            Route::get('users/export', [UserController::class, 'export']);
+            Route::get('users/import/template', [UserImportController::class, 'template']);
+            Route::post('users/import', [UserImportController::class, 'store']);
+            Route::post('users/batch', [UserBatchController::class, 'store']);
+
             Route::get('users', [UserController::class, 'index']);
             Route::post('users', [UserController::class, 'store']);
             Route::put('users/{user}', [UserController::class, 'update']);

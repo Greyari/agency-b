@@ -76,6 +76,11 @@ final class Audit
         return [$request->ip(), $agent === null ? null : mb_substr($agent, 0, 500)];
     }
 
+    public static function isSecretKey(string $key): bool
+    {
+        return (bool) preg_match(self::SECRET_KEY, $key);
+    }
+
     /**
      * Recursively replace the value of every secret-looking key with a marker.
      *
@@ -87,7 +92,7 @@ final class Audit
         $clean = [];
 
         foreach ($data as $key => $value) {
-            if (is_string($key) && preg_match(self::SECRET_KEY, $key)) {
+            if (is_string($key) && self::isSecretKey($key)) {
                 $clean[$key] = '[redacted]';
 
                 continue;
