@@ -3,13 +3,16 @@
 namespace App\Exports;
 
 use App\Models\Invoice;
+use Illuminate\Support\Enumerable;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 
 class InvoicesExport implements FromCollection, WithHeadings, WithMapping
 {
-    public function collection()
+    // maatwebsite/excel 4 types this contract (`collection(): Enumerable`, `map(mixed $row): array`); the untyped
+    // declarations this class used to have are a fatal "must be compatible" error on PHP 8.x, so the Excel export crashed.
+    public function collection(): Enumerable
     {
         return Invoice::with(['lines.category', 'client'])->get();
     }
@@ -26,7 +29,7 @@ class InvoicesExport implements FromCollection, WithHeadings, WithMapping
         ];
     }
 
-    public function map($invoice): array
+    public function map(mixed $invoice): array
     {
         $linesStr = $invoice->lines->map(function ($line) {
             return $line->description.' ('.($line->category->name ?? 'Uncategorized').'): '.$line->amount;
