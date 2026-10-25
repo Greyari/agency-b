@@ -64,7 +64,7 @@ abstract class ReferenceCrudController extends Controller
         return response()->json(['data' => $row->fresh()]);
     }
 
-    public function destroy(Request $request, string $id): Response
+    public function destroy(Request $request, string $id): Response|JsonResponse
     {
         $this->model::query()->findOrFail($id)->delete();
 

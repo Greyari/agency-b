@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\InvoiceLineController;
 use App\Http\Controllers\Api\PortCallController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\UserController;
+use App\Models\InvoiceLine;
 use App\Models\InvoiceLineCategory;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -129,7 +130,17 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             return response()->json(['data' => $cat]);
         })->middleware($admin);
         Route::delete('invoice-line-categories/{id}', function ($id) {
-            InvoiceLineCategory::findOrFail($id)->delete();
+            $category = InvoiceLineCategory::findOrFail($id);
+
+            // A hard delete: the FK would silently null the category on every line that
+            // uses it (deleted lines included), so a category in use is refused instead.
+            if (InvoiceLine::withTrashed()->where('category_id', $category->id)->exists()) {
+                return response()->json([
+                    'message' => 'This category is used by invoice lines; it cannot be deleted.',
+                ], 422);
+            }
+
+            $category->delete();
 
             return response()->noContent();
         })->middleware($admin);
