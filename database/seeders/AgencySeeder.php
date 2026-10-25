@@ -23,12 +23,7 @@ class AgencySeeder extends Seeder
             );
         }
 
-        foreach ([
-            ['admin@agency.local', 'Agency Administrator', 'Admin'],
-            ['ops@agency.local', 'Agency Ops (Ships & Marketing)', 'Ops'],
-            ['finance@agency.local', 'Agency Finance (Invoicing)', 'Finance'],
-            ['pr@agency.local', 'Agency PR (Public Relations)', 'PR'],
-        ] as [$email, $name, $role]) {
+        foreach ($this->accounts() as [$email, $name, $role]) {
             // Create only. With the password in an updateOrCreate payload every re-run reset
             // these accounts to SEED_USER_PASSWORD, silently undoing a password an operator
             // had changed while their tokens stayed valid.
@@ -37,5 +32,35 @@ class AgencySeeder extends Seeder
                 ['name' => $name, 'role' => $role, 'password' => $password, 'is_active' => true],
             );
         }
+    }
+
+    /**
+     * Production holds real data, so it gets exactly one administrator, named by
+     * SEED_ADMIN_EMAIL; that Admin creates every real person's account on the Users page.
+     * The per-team accounts below exist for local development and testing only.
+     *
+     * @return list<array{0: string, 1: string, 2: string}>
+     */
+    private function accounts(): array
+    {
+        if (app()->isProduction()) {
+            $email = env('SEED_ADMIN_EMAIL');
+
+            if (! is_string($email) || $email === '') {
+                throw new RuntimeException(
+                    'SEED_ADMIN_EMAIL is not set. In production AgencySeeder creates one administrator '
+                    .'account at that address; set it as an app setting and run db:seed again.'
+                );
+            }
+
+            return [[$email, 'Agency Administrator', 'Admin']];
+        }
+
+        return [
+            ['admin@agency.local', 'Agency Administrator', 'Admin'],
+            ['ops@agency.local', 'Agency Ops (Ships & Marketing)', 'Ops'],
+            ['finance@agency.local', 'Agency Finance (Invoicing)', 'Finance'],
+            ['pr@agency.local', 'Agency PR (Public Relations)', 'PR'],
+        ];
     }
 }

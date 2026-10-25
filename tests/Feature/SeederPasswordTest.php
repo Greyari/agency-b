@@ -48,6 +48,58 @@ class SeederPasswordTest extends TestCase
         }
     }
 
+    /** Same as withSeedPassword(), for SEED_ADMIN_EMAIL. */
+    private function withAdminEmail(?string $value, callable $callback): void
+    {
+        $saved = getenv('SEED_ADMIN_EMAIL') ?: null;
+        $apply = function (?string $v): void {
+            if ($v === null) {
+                unset($_SERVER['SEED_ADMIN_EMAIL'], $_ENV['SEED_ADMIN_EMAIL']);
+                putenv('SEED_ADMIN_EMAIL');
+
+                return;
+            }
+            $_SERVER['SEED_ADMIN_EMAIL'] = $_ENV['SEED_ADMIN_EMAIL'] = $v;
+            putenv("SEED_ADMIN_EMAIL={$v}");
+        };
+
+        $apply($value);
+        try {
+            $callback();
+        } finally {
+            $apply($saved);
+        }
+    }
+
+    public function test_production_seeds_one_admin_named_by_the_environment(): void
+    {
+        $this->app['env'] = 'production';
+
+        // Called directly: db:seed itself asks for confirmation in production.
+        $this->withAdminEmail('owner@aslmarine.com', fn () => (new AgencySeeder)->run());
+
+        $admin = User::sole();
+        $this->assertSame('owner@aslmarine.com', $admin->email);
+        $this->assertSame('Admin', $admin->role);
+        $this->assertTrue(Hash::check(env('SEED_USER_PASSWORD'), $admin->password));
+    }
+
+    public function test_production_refuses_to_seed_without_an_admin_email(): void
+    {
+        $this->app['env'] = 'production';
+
+        $this->withAdminEmail(null, function () {
+            try {
+                (new AgencySeeder)->run();
+                $this->fail('AgencySeeder ran in production without SEED_ADMIN_EMAIL.');
+            } catch (RuntimeException $e) {
+                $this->assertStringContainsString('SEED_ADMIN_EMAIL', $e->getMessage());
+            }
+        });
+
+        $this->assertDatabaseCount('users', 0);
+    }
+
     public function test_seeder_refuses_to_run_without_a_seed_password(): void
     {
         $this->withSeedPassword(null, function () {

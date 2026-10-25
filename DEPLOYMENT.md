@@ -72,13 +72,20 @@ az rest --method GET --uri "/subscriptions/6737b2fd-a9ce-4419-911a-c590ea7f8fc1/
 Container menolak menyala tanpa kunci Passport yang valid (`passport:verify-keys`) dan membuat
 client password-grant dari `PASSPORT_PASSWORD_CLIENT_ID` / `_SECRET` (`agency:ensure-passport-client`).
 
-Akun operator (`admin@agency.local`, `ops@`, `finance@`, `pr@`) dibuat oleh `AgencySeeder`:
+Di produksi `AgencySeeder` hanya membuat **satu** akun Admin, dengan email dari setting
+`SEED_ADMIN_EMAIL` dan password dari `SEED_USER_PASSWORD` (Key Vault). Tanpa salah satunya
+seeder menolak jalan. Akun `ops@`/`finance@`/`pr@agency.local` hanya dibuat di lokal/testing;
+akun orang sungguhan dibuat Admin lewat halaman Users.
 
-1. Tambahkan `RUN_SEED=1` hanya untuk boot pertama.
-2. Setelah akun ada, hapus setting itu. Seeder create-only, jadi menyala ulang tidak mereset
+1. Tambahkan `RUN_SEED=1` (dan `SEED_ADMIN_EMAIL`) hanya untuk boot pertama.
+2. Setelah akun ada, hapus `RUN_SEED`. Seeder create-only, jadi menyala ulang tidak mereset
    password — tapi tidak ada alasan membiarkannya.
-3. Password awal ada di Key Vault (`agency-seed-user-password`); ganti lewat aplikasi segera
-   setelah login pertama.
+3. Password awal ada di Key Vault (`agency-seed-user-password`); ganti lewat menu ganti
+   password segera setelah login pertama.
+
+Catatan: Azure sudah pernah di-seed (2026-09-14) dengan versi seeder lama, jadi
+`admin@`, `ops@` dan `finance@agency.local` mungkin sudah ada di `db_agency`. Seeder baru tidak
+menghapusnya — nonaktifkan lewat halaman Users bila tidak dipakai.
 
 ## Rollback
 
