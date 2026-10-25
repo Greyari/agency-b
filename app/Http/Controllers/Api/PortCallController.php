@@ -136,9 +136,27 @@ class PortCallController extends Controller
         return response()->json(['data' => $portCall->fresh('followUps')], 201);
     }
 
-    public function destroy(PortCall $portCall): Response
+    /**
+     * DELETE (Admin) — soft delete. Only a call whose invoices are all empty drafts (the
+     * untouched master draft) may go, and those drafts go with it; anything already
+     * invoiced, or sent or paid, keeps the call.
+     */
+    public function destroy(PortCall $portCall): Response|JsonResponse
     {
-        $portCall->delete();
+        $invoiced = $portCall->invoices()
+            ->where(fn ($q) => $q->where('status', '!=', 'draft')->orWhereHas('lines'))
+            ->exists();
+
+        if ($invoiced) {
+            return response()->json([
+                'message' => 'This port call has invoices with lines, or sent or paid invoices; it cannot be deleted.',
+            ], 422);
+        }
+
+        DB::transaction(function () use ($portCall) {
+            $portCall->invoices()->get()->each->delete();
+            $portCall->delete();
+        });
 
         return response()->noContent();
     }
