@@ -60,6 +60,17 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | API rate limit
+    |--------------------------------------------------------------------------
+    |
+    | Requests per minute per signed-in user (per address when anonymous). 60 is the production
+    | value. It is an env setting only so the browser test suite, whose few shared accounts fire
+    | far more than 60 requests a minute, can run against an isolated server without 429s.
+    */
+    'api_rate_limit_per_minute' => (int) env('API_RATE_LIMIT_PER_MINUTE', 60),
+
+    /*
+    |--------------------------------------------------------------------------
     | Audit trail
     |--------------------------------------------------------------------------
     |

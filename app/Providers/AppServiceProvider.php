@@ -26,7 +26,7 @@ class AppServiceProvider extends ServiceProvider
         Password::defaults(fn () => Password::min(10)->mixedCase()->numbers());
 
         RateLimiter::for('api', function (Request $request) {
-            return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
+            return Limit::perMinute(max(1, (int) config('agency.api_rate_limit_per_minute', 60)))->by($request->user()?->id ?: $request->ip());
         });
 
         // Every audit row, including those the models' LogsActivity trait writes on its own, records the
