@@ -170,7 +170,13 @@ class RoleAccessMatrixTest extends TestCase
         }
     }
 
-    #[DataProvider('rules')]
+    /** Same routes as rules(), without the roles: a provider wider than the test fails CI on PHPUnit 12.5. */
+    public static function routes(): array
+    {
+        return array_map(fn (array $case) => [$case[0], $case[1]], self::rules());
+    }
+
+    #[DataProvider('routes')]
     public function test_no_token_no_entry(string $method, string $uri): void
     {
         $fx = $this->fixtures();
