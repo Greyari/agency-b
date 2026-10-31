@@ -1,10 +1,16 @@
-# Quality gate for the Agency API: dependency advisories, formatting, and the test suite.
+# Quality gate for the Agency API: dependency advisories, formatting, and the test suites.
+#
+# Two jobs, run side by side:
+#   quality      audit, Pint, then Unit + Feature on SQLite in memory.
+#   integration  the PostgreSQL-only Integration suite (tests/Integration) against a postgres:18
+#                service: row locks, constraint names, type errors SQLite forgives.
 #
 # Runs on pull requests, and deploy.yml calls it before every deploy, so nothing reaches Azure
-# without passing it. It does not also run on push to production: deploy.yml already calls it
+# unless both jobs pass. It does not also run on push to production: deploy.yml already calls it
 # there, and running it twice buys nothing.
 #
-# Cheapest check first, so a formatting slip fails in seconds instead of after the suite.
+# Within the quality job the cheapest check comes first, so a formatting slip fails in seconds
+# instead of after the suite.
 
 name: Quality
 
@@ -57,6 +63,71 @@ jobs:
           php artisan passport:keys --force
           chmod 600 storage/oauth-private.key storage/oauth-public.key
 
-      # SQLite in memory (phpunit.xml). PostgreSQL-specific behaviour is not covered here.
+      # SQLite in memory (phpunit.xml). PostgreSQL-specific behaviour is covered by the integration
+      # job below, not here.
       - name: Unit + Feature
         run: php artisan test
+
+  integration:
+    name: Integration (PostgreSQL 18)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agency_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Real environment variables beat both .env and phpunit.xml's <env> defaults, which is how the
+    # suite leaves SQLite. INTEGRATION_REQUIRE_PG turns a skipped test into a failed one, so a run
+    # that quietly fell back to SQLite cannot pass.
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_DATABASE: agency_test
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      INTEGRATION_REQUIRE_PG: "1"
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, pgsql, pdo_sqlite, sqlite3, mbstring, intl, gd, bcmath, zip
+          coverage: none
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-
+
+      - run: composer install --no-interaction --prefer-dist --no-progress
+
+      # Passport signing keys are never in the repository (.gitignore and .dockerignore both
+      # filter them), so the runner makes a throwaway pair. Without one almost every test fails
+      # with "Key file permissions are not correct".
+      - name: Prepare test environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan passport:keys --force
+          chmod 600 storage/oauth-private.key storage/oauth-public.key
+
+      # The PHPUnit binary directly: the job's DB_* reach it unchanged, and Collision's printer
+      # (`artisan test`) adds nothing to a five-test suite.
+      - name: Integration tests (PostgreSQL)
+        run: php vendor/phpunit/phpunit/phpunit --testsuite Integration
