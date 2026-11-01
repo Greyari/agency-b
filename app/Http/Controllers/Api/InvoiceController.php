@@ -15,7 +15,7 @@ use Illuminate\Validation\ValidationException;
 
 class InvoiceController extends Controller
 {
-    private const WITH = ['portCall:id,vessel_name,owner_name', 'client:id,name', 'lines', 'lines.attachments'];
+    private const WITH = ['jobOrder:id,jo_number,vessel_name,owner_name', 'client:id,name', 'lines', 'lines.attachments'];
 
     public function index(Request $request): JsonResponse
     {
@@ -33,8 +33,10 @@ class InvoiceController extends Controller
             $query->where('currency', $currency);
         }
 
-        if ($portCallId = $request->input('portCallId')) {
-            $query->where('port_call_id', $portCallId);
+        // `portCallId` is the pre-B3 spelling, still sent by a browser tab running the old SPA bundle. Accepted
+        // for one release, like the port-calls routes; remove in B4.
+        if ($jobOrderId = $request->input('jobOrderId', $request->input('portCallId'))) {
+            $query->where('job_order_id', $jobOrderId);
         }
 
         if ($clientId = $request->input('clientId')) {
@@ -90,7 +92,7 @@ class InvoiceController extends Controller
     }
 
     /**
-     * POST /api/v1/invoices — { portCallId, invoiceNumber, …, lines: [{description, amount}] }.
+     * POST /api/v1/invoices — { jobOrderId, invoiceNumber, …, lines: [{description, amount}] }.
      */
     public function store(Request $request): JsonResponse
     {
@@ -292,7 +294,8 @@ class InvoiceController extends Controller
         // can't silently reset type/currency (regression: they reset to
         // proforma/USD). On create they fall back to the domain defaults.
         $request->merge([
-            'port_call_id' => $request->input('portCallId'),
+            // `portCallId`: pre-B3 spelling, accepted for one release (see index()).
+            'job_order_id' => $request->input('jobOrderId', $request->input('portCallId')),
             'client_id' => $blank($request->input('clientId')),
             'invoice_number' => $request->input('invoiceNumber'),
             'type' => $request->input('type', $current?->type ?? 'proforma'),
@@ -303,7 +306,7 @@ class InvoiceController extends Controller
         ]);
 
         $validated = $request->validate([
-            'port_call_id' => ['required', 'uuid', Rule::exists('port_calls', 'id')->whereNull('deleted_at')],
+            'job_order_id' => ['required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
             'client_id' => ['nullable', 'uuid', 'exists:clients,id'],
             'invoice_number' => [
                 'required', 'string', 'max:100',

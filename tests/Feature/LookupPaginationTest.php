@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Database\Seeders\E2eFixtureSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -12,7 +12,7 @@ use Laravel\Passport\Passport;
 use Tests\TestCase;
 
 /**
- * Dropdowns over big tables: clients and port calls must be searchable and pageable on the server, the
+ * Dropdowns over big tables: clients and job orders must be searchable and pageable on the server, the
  * selected value must be resolvable by id, and callers that send no paging parameters keep the old shape.
  */
 class LookupPaginationTest extends TestCase
@@ -96,55 +96,55 @@ class LookupPaginationTest extends TestCase
         $this->assertSame(['Gamma Active'], $names);
     }
 
-    public function test_port_calls_accept_a_comma_separated_status_list(): void
+    public function test_job_orders_accept_a_comma_separated_status_list(): void
     {
         $vessel = AgencyVessel::create(['name' => 'MV TEST']);
         foreach (['enquiry', 'ongoing', 'departed', 'lost'] as $status) {
-            PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV '.$status, 'status' => $status]);
+            JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV '.$status, 'status' => $status]);
         }
 
-        $names = array_column($this->getJson('/api/v1/port-calls?status=ongoing,departed&perPage=50')->assertOk()->json('data'), 'vessel_name');
+        $names = array_column($this->getJson('/api/v1/job-orders?status=ongoing,departed&perPage=50')->assertOk()->json('data'), 'vessel_name');
         $this->assertEqualsCanonicalizing(['MV ongoing', 'MV departed'], $names);
 
         // The single-status form the board uses keeps working.
-        $this->assertCount(1, $this->getJson('/api/v1/port-calls?status=enquiry')->json('data'));
+        $this->assertCount(1, $this->getJson('/api/v1/job-orders?status=enquiry')->json('data'));
         // Unknown statuses match nothing rather than everything.
-        $this->assertCount(0, $this->getJson('/api/v1/port-calls?status=bogus')->json('data'));
+        $this->assertCount(0, $this->getJson('/api/v1/job-orders?status=bogus')->json('data'));
     }
 
-    public function test_port_calls_compact_mode_skips_the_heavy_relations(): void
+    public function test_job_orders_compact_mode_skips_the_heavy_relations(): void
     {
         $vessel = AgencyVessel::create(['name' => 'MV LIGHT']);
-        PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV LIGHT', 'status' => 'ongoing']);
+        JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV LIGHT', 'status' => 'ongoing']);
 
-        $row = $this->getJson('/api/v1/port-calls?compact=1&perPage=10')->assertOk()->json('data.0');
+        $row = $this->getJson('/api/v1/job-orders?compact=1&perPage=10')->assertOk()->json('data.0');
         $this->assertArrayNotHasKey('follow_ups', $row);
         $this->assertArrayNotHasKey('invoices', $row);
 
-        $full = $this->getJson('/api/v1/port-calls?perPage=10')->assertOk()->json('data.0');
+        $full = $this->getJson('/api/v1/job-orders?perPage=10')->assertOk()->json('data.0');
         $this->assertArrayHasKey('follow_ups', $full);
         $this->assertArrayHasKey('invoices', $full);
     }
 
-    public function test_port_calls_ids_resolve_a_selected_call_regardless_of_status(): void
+    public function test_job_orders_ids_resolve_a_selected_call_regardless_of_status(): void
     {
         $vessel = AgencyVessel::create(['name' => 'MV PICKED']);
-        $picked = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV PICKED', 'status' => 'lost']);
-        PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV OTHER', 'status' => 'ongoing']);
+        $picked = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV PICKED', 'status' => 'lost']);
+        JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV OTHER', 'status' => 'ongoing']);
 
-        $res = $this->getJson('/api/v1/port-calls?compact=1&ids[]='.$picked->id)->assertOk();
+        $res = $this->getJson('/api/v1/job-orders?compact=1&ids[]='.$picked->id)->assertOk();
 
         $this->assertSame(['MV PICKED'], array_column($res->json('data'), 'vessel_name'));
     }
 
-    public function test_port_call_search_matches_vessel_or_client_name(): void
+    public function test_job_order_search_matches_vessel_or_client_name(): void
     {
         $vessel = AgencyVessel::create(['name' => 'MV X']);
-        PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV NEPTUNE', 'owner_name' => 'Acme', 'status' => 'ongoing']);
-        PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV OTHER', 'owner_name' => 'Neptune Lines', 'status' => 'ongoing']);
-        PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV UNRELATED', 'owner_name' => 'Zed', 'status' => 'ongoing']);
+        JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV NEPTUNE', 'owner_name' => 'Acme', 'status' => 'ongoing']);
+        JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV OTHER', 'owner_name' => 'Neptune Lines', 'status' => 'ongoing']);
+        JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MV UNRELATED', 'owner_name' => 'Zed', 'status' => 'ongoing']);
 
-        $names = array_column($this->getJson('/api/v1/port-calls?compact=1&search=neptune')->json('data'), 'vessel_name');
+        $names = array_column($this->getJson('/api/v1/job-orders?compact=1&search=neptune')->json('data'), 'vessel_name');
 
         $this->assertEqualsCanonicalizing(['MV NEPTUNE', 'MV OTHER'], $names);
     }

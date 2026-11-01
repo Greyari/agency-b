@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -17,10 +17,10 @@ class InvoiceActivityControllerTest extends TestCase
     private function createInvoice(): Invoice
     {
         $vessel = AgencyVessel::create(['name' => 'Test Vessel Activity']);
-        $portCall = PortCall::create(['vessel_name' => 'Test Activity', 'status' => 'ongoing', 'agency_vessel_id' => $vessel->id]);
+        $jobOrder = JobOrder::create(['vessel_name' => 'Test Activity', 'status' => 'ongoing', 'agency_vessel_id' => $vessel->id]);
 
         return Invoice::create([
-            'port_call_id' => $portCall->id,
+            'job_order_id' => $jobOrder->id,
             'invoice_number' => 'INV-ACT-1',
             'type' => 'proforma',
             'currency' => 'USD',

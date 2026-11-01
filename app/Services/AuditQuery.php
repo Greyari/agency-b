@@ -22,6 +22,12 @@ class AuditQuery
 {
     public const SCOPES = ['activity', 'admin'];
 
+    /**
+     * Audit rows are never rewritten, so rows written before B3 still carry the class and the wording of the
+     * time: App\Models\PortCall, "Port call updated". They are shown under the name the record has today.
+     */
+    private const LEGACY_JOB_ORDER = 'App\Models\PortCall';
+
     /** @return array<string, mixed> */
     public static function filterRules(): array
     {
@@ -76,9 +82,15 @@ class AuditQuery
             'id' => $activity->id,
             'module' => $activity->log_name === 'default' ? Audit::DATA : $activity->log_name,
             'event' => $activity->event,
-            'description' => $activity->description,
+            'description' => $activity->subject_type === self::LEGACY_JOB_ORDER
+                ? (string) preg_replace('/^Port call\b/', 'Job order', $activity->description)
+                : $activity->description,
             'causer' => $activity->causer ? ['id' => $activity->causer->id, 'name' => $activity->causer->name, 'email' => $activity->causer->email] : null,
-            'subject_type' => $activity->subject_type ? class_basename($activity->subject_type) : null,
+            'subject_type' => match ($activity->subject_type) {
+                null => null,
+                self::LEGACY_JOB_ORDER => 'JobOrder',
+                default => class_basename($activity->subject_type),
+            },
             'subject_id' => $activity->subject_id,
             'ip_address' => $activity->ip_address,
             'browser' => $activity->user_agent ? $device['browser'].' · '.$device['platform'] : null,

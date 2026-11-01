@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
@@ -44,11 +44,11 @@ class ClientTest extends TestCase
             ->assertJsonValidationErrors('name');
     }
 
-    public function test_renaming_a_client_updates_port_call_snapshots(): void
+    public function test_renaming_a_client_updates_job_order_snapshots(): void
     {
         $client = Client::create(['name' => 'Old Name']);
         $vessel = AgencyVessel::create(['name' => 'MV TEST']);
-        $call = PortCall::create([
+        $call = JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV TEST',
             'owner_id' => $client->id,
@@ -58,16 +58,16 @@ class ClientTest extends TestCase
 
         $this->putJson("/api/v1/clients/{$client->id}", ['name' => 'New Name'])->assertOk();
 
-        $this->assertDatabaseHas('port_calls', ['id' => $call->id, 'owner_name' => 'New Name']);
+        $this->assertDatabaseHas('job_orders', ['id' => $call->id, 'owner_name' => 'New Name']);
     }
 
-    public function test_a_client_with_port_calls_cannot_be_deleted(): void
+    public function test_a_client_with_job_orders_cannot_be_deleted(): void
     {
         Passport::actingAs(User::factory()->create(['role' => 'Admin']));
 
         $client = Client::create(['name' => 'Has Calls']);
         $vessel = AgencyVessel::create(['name' => 'MV TEST']);
-        PortCall::create([
+        JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV TEST',
             'owner_id' => $client->id,

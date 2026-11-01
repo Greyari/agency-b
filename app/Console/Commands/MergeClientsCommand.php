@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -11,10 +11,10 @@ use Illuminate\Support\Facades\DB;
  * Merge duplicate clients into one survivor.
  *
  * The same principal is often entered twice under slightly different names, so
- * its port calls end up split across two `clients` rows. This re-points every
- * port call to the survivor and soft-deletes the duplicates.
+ * its job orders end up split across two `clients` rows. This re-points every
+ * job order to the survivor and soft-deletes the duplicates.
  *
- * `port_calls.owner_name` is a denormalised snapshot taken when the call was
+ * `job_orders.owner_name` is a denormalised snapshot taken when the call was
  * created, so it is rewritten too — otherwise the board and the invoices would
  * keep showing the merged-away spelling.
  */
@@ -25,7 +25,7 @@ class MergeClientsCommand extends Command
         {merged* : IDs of the duplicate clients to merge into the survivor}
         {--dry-run : Report what would change without writing anything}';
 
-    protected $description = 'Merge duplicate clients into one survivor, re-pointing their port calls';
+    protected $description = 'Merge duplicate clients into one survivor, re-pointing their job orders';
 
     public function handle(): int
     {
@@ -60,13 +60,13 @@ class MergeClientsCommand extends Command
             return self::FAILURE;
         }
 
-        $affected = PortCall::whereIn('owner_id', $mergedIds)->count();
+        $affected = JobOrder::whereIn('owner_id', $mergedIds)->count();
 
         $this->line("Survivor: {$survivor->name} ({$survivor->id})");
         foreach ($merged as $client) {
             $this->line("  merge:  {$client->name} ({$client->id})");
         }
-        $this->line("Port calls to re-point: {$affected}");
+        $this->line("Job orders to re-point: {$affected}");
 
         if ($this->option('dry-run')) {
             $this->info('Dry run — nothing written.');
@@ -75,7 +75,7 @@ class MergeClientsCommand extends Command
         }
 
         DB::transaction(function () use ($survivor, $mergedIds) {
-            PortCall::whereIn('owner_id', $mergedIds)->update([
+            JobOrder::whereIn('owner_id', $mergedIds)->update([
                 'owner_id' => $survivor->id,
                 'owner_name' => $survivor->name,
             ]);

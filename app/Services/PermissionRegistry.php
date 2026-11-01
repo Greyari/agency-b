@@ -50,7 +50,7 @@ class PermissionRegistry
      */
     public function matrix(): array
     {
-        return $this->memo ??= Cache::rememberForever(self::CACHE_KEY, fn () => $this->build());
+        return $this->memo ??= Cache::rememberForever($this->cacheKey(), fn () => $this->build());
     }
 
     /**
@@ -136,7 +136,19 @@ class PermissionRegistry
     public function flush(): void
     {
         $this->memo = null;
-        Cache::forget(self::CACHE_KEY);
+        Cache::forget($this->cacheKey());
+    }
+
+    /**
+     * The key names the capability definitions the matrix was built from: every key with its default roles and its
+     * locked flag (build() reads all three). A deploy that adds, renames, regrants by default or locks a capability
+     * therefore starts from a fresh matrix. A cached one would lack a new key, which 403s every non-Admin on it and
+     * 500s the Roles screen (undefined array key), or keep an old default forever, until someone flushed the cache.
+     * The old container still serving during the swap keeps writing under its own key, never under this one.
+     */
+    private function cacheKey(): string
+    {
+        return self::CACHE_KEY.'.'.substr(sha1(json_encode(config('permissions.capabilities'), JSON_THROW_ON_ERROR)), 0, 12);
     }
 
     /** @return array<string, list<string>> */

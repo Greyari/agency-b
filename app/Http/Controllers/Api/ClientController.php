@@ -5,10 +5,12 @@ namespace App\Http\Controllers\Api;
 use App\Concerns\ParsesLookupParams;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\Invoice;
+use App\Models\JobOrder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -69,10 +71,10 @@ class ClientController extends Controller
         $client->updated_by = $request->user()?->name;
         $client->update($data);
 
-        // Port calls keep a denormalised owner_name snapshot for lists —
+        // Job orders keep a denormalised owner_name snapshot for lists —
         // follow a rename so old calls don't show a stale client name.
         if ($client->wasChanged('name')) {
-            PortCall::withTrashed()
+            JobOrder::withTrashed()
                 ->where('owner_id', $client->id)
                 ->update(['owner_name' => $client->name]);
         }
@@ -82,9 +84,9 @@ class ClientController extends Controller
 
     public function destroy(Client $client): Response|JsonResponse
     {
-        if (PortCall::where('owner_id', $client->id)->exists()) {
+        if (JobOrder::where('owner_id', $client->id)->exists()) {
             return response()->json([
-                'message' => 'This client has port calls; deactivate it instead of deleting.',
+                'message' => 'This client has job orders; deactivate it instead of deleting.',
             ], 422);
         }
 
@@ -109,6 +111,13 @@ class ClientController extends Controller
             'contact_phone' => $blank($request->input('contactPhone')),
         ]);
 
+        // B3 billing defaults. Partial: a form that does not send them (an older SPA bundle) keeps them.
+        foreach (['defaultCurrency' => 'default_currency', 'paymentTermsDays' => 'payment_terms_days'] as $key => $column) {
+            if (array_key_exists($key, $request->all())) {
+                $request->merge([$column => $request->input($key) === '' ? null : $request->input($key)]);
+            }
+        }
+
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'legal_name' => ['nullable', 'string', 'max:255'],
@@ -116,6 +125,8 @@ class ClientController extends Controller
             'contact_name' => ['nullable', 'string', 'max:255'],
             'contact_email' => ['nullable', 'email', 'max:255'],
             'contact_phone' => ['nullable', 'string', 'max:50'],
+            'default_currency' => ['sometimes', 'required', Rule::in(Invoice::CURRENCIES)],
+            'payment_terms_days' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:365'],
             'isActive' => ['nullable', 'boolean'],
         ]);
 

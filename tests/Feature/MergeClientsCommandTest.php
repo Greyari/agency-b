@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -16,11 +16,11 @@ class MergeClientsCommandTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function portCallFor(Client $client, string $vesselName = 'MV Test'): PortCall
+    private function jobOrderFor(Client $client, string $vesselName = 'MV Test'): JobOrder
     {
         $vessel = AgencyVessel::create(['name' => $vesselName]);
 
-        return PortCall::create([
+        return JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => $vesselName,
             'owner_id' => $client->id,
@@ -28,12 +28,12 @@ class MergeClientsCommandTest extends TestCase
         ]);
     }
 
-    public function test_it_repoints_port_calls_and_soft_deletes_the_duplicates(): void
+    public function test_it_repoints_job_orders_and_soft_deletes_the_duplicates(): void
     {
         $survivor = Client::create(['name' => 'PT. Boskalis Indonesia']);
         $duplicate = Client::create(['name' => 'Boskalis Indonesia PT']);
 
-        $call = $this->portCallFor($duplicate, 'MV Ndeavor');
+        $call = $this->jobOrderFor($duplicate, 'MV Ndeavor');
 
         $this->artisan('agency:merge-clients', [
             'survivor' => $survivor->id,
@@ -54,7 +54,7 @@ class MergeClientsCommandTest extends TestCase
     {
         $survivor = Client::create(['name' => 'DEME Singapore']);
         $duplicate = Client::create(['name' => 'DEME S.G.']);
-        $call = $this->portCallFor($duplicate, 'MV Bonny River');
+        $call = $this->jobOrderFor($duplicate, 'MV Bonny River');
 
         $this->artisan('agency:merge-clients', [
             'survivor' => $survivor->id,
@@ -71,7 +71,7 @@ class MergeClientsCommandTest extends TestCase
     {
         $survivor = Client::create(['name' => 'Jurong Port']);
         $duplicate = Client::create(['name' => 'Jurong Port Pte']);
-        $call = $this->portCallFor($duplicate, 'MV Rotterdam');
+        $call = $this->jobOrderFor($duplicate, 'MV Rotterdam');
 
         $this->artisan('agency:merge-clients', [
             'survivor' => $survivor->id,

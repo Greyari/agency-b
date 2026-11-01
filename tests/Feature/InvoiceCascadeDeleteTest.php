@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -16,13 +16,13 @@ class InvoiceCascadeDeleteTest extends TestCase
     public function test_deleting_an_invoice_soft_deletes_its_lines()
     {
         $vessel = AgencyVessel::create(['name' => 'MV TEST', 'is_active' => true]);
-        $portCall = PortCall::create([
+        $jobOrder = JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV TEST',
             'status' => 'ongoing',
         ]);
         $invoice = Invoice::create([
-            'port_call_id' => $portCall->id,
+            'job_order_id' => $jobOrder->id,
             'invoice_number' => 'INV-001',
             'type' => 'final',
             'currency' => 'USD',
@@ -45,13 +45,13 @@ class InvoiceCascadeDeleteTest extends TestCase
     public function test_restoring_an_invoice_restores_its_lines()
     {
         $vessel = AgencyVessel::create(['name' => 'MV TEST', 'is_active' => true]);
-        $portCall = PortCall::create([
+        $jobOrder = JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV TEST',
             'status' => 'ongoing',
         ]);
         $invoice = Invoice::create([
-            'port_call_id' => $portCall->id,
+            'job_order_id' => $jobOrder->id,
             'invoice_number' => 'INV-002',
             'type' => 'final',
             'currency' => 'USD',

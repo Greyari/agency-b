@@ -4,7 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use Database\Seeders\E2eFixtureSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use RuntimeException;
@@ -20,14 +20,14 @@ class E2eFixtureSeederTest extends TestCase
 
         $this->assertSame(12, Client::count());
         $this->assertSame(8, AgencyVessel::count());
-        $this->assertSame(10, PortCall::count());
+        $this->assertSame(10, JobOrder::count());
 
         // A second run only tops up what is missing.
         (new E2eFixtureSeeder)->withCounts(15, 8, 10)->run();
 
         $this->assertSame(15, Client::count());
         $this->assertSame(8, AgencyVessel::count());
-        $this->assertSame(10, PortCall::count());
+        $this->assertSame(10, JobOrder::count());
     }
 
     public function test_it_refuses_to_run_outside_sqlite(): void

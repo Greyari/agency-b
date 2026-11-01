@@ -8,7 +8,7 @@ use Laravel\Passport\Passport;
 use Tests\TestCase;
 
 /**
- * The two-team boundary: Ops writes port calls, Finance writes invoices,
+ * The two-team boundary: Ops writes job orders, Finance writes invoices,
  * neither crosses over, everyone can read. This matrix is the acceptance
  * suite for the Admin/Ops/Finance model.
  */
@@ -24,11 +24,11 @@ class RoleMatrixTest extends TestCase
         return $user;
     }
 
-    public function test_finance_cannot_operate_the_port_call_board(): void
+    public function test_finance_cannot_operate_the_job_order_board(): void
     {
         $this->loginAs('Finance');
 
-        $this->postJson('/api/v1/port-calls', ['vesselName' => 'MV X'])->assertForbidden();
+        $this->postJson('/api/v1/job-orders', ['vesselName' => 'MV X'])->assertForbidden();
     }
 
     public function test_ops_cannot_write_invoices(): void
@@ -43,7 +43,7 @@ class RoleMatrixTest extends TestCase
     {
         foreach (['Ops', 'Finance'] as $role) {
             $this->loginAs($role);
-            $this->getJson('/api/v1/port-calls')->assertOk();
+            $this->getJson('/api/v1/job-orders')->assertOk();
             $this->getJson('/api/v1/invoices')->assertOk();
             $this->getJson('/api/v1/clients')->assertOk();
         }
@@ -65,7 +65,7 @@ class RoleMatrixTest extends TestCase
 
         // Give the target a live token, then have the admin deactivate them.
         Passport::actingAs($target);
-        $this->getJson('/api/v1/port-calls')->assertOk();
+        $this->getJson('/api/v1/job-orders')->assertOk();
 
         Passport::actingAs($admin);
         $this->putJson("/api/v1/users/{$target->id}", [

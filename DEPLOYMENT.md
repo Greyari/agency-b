@@ -90,6 +90,105 @@ Catatan: Azure sudah pernah di-seed (2026-09-14) dengan versi seeder lama, jadi
 `admin@`, `ops@` dan `finance@agency.local` mungkin sudah ada di `db_agency`. Seeder baru tidak
 menghapusnya — nonaktifkan lewat halaman Users bila tidak dipakai.
 
+## Rilis B3: job order (`port_calls` → `job_orders`)
+
+Isi: tabel `port_calls` jadi `job_orders` (beserta index, constraint, dan kunci JSON `job_order_id` /
+`job_order` / `activeJobOrders`), capability `portcalls.*` jadi `joborders.*`, nomor JO `NNNN/AST.JO/YYYY`
+(tahun WIB, lewat tabel `document_counters`, tidak pernah dipakai ulang), dua PIC akun
+(`marketing_pic_id`, `ops_pic_id`), mata uang per JO, ATA/ATD, mata uang default + termin di klien, dan
+endpoint `GET /job-orders/pic-options`. Migrasi `2026_10_29_100001`–`100005` jalan dari entrypoint.
+Alias `/api/v1/port-calls` dan input `portCallId` tetap diterima satu rilis (dihapus di B4). Rencana
+lengkap: `Agency/docs/superpowers/plans/2026-10-29-agency-b3-job-orders.md` (di luar repo).
+
+**Prasyarat:**
+1. Rilis hotfix login (bagian di bawah) sudah jalan dan login produksi terbukti 200.
+2. Kedua repo sudah di-commit. Di pohon BE: `composer audit` dan `pint --test` exit 0 (keduanya
+   langkah pertama `quality.yml`; kalau gagal, tidak ada yang ter-deploy).
+3. `RUN_MIGRATIONS` = `1`. Gerbang health hanya menjalankan `select 1`, jadi container yang melewatkan
+   migrasi tetap lolos sambil berjalan di skema lama:
+   `az webapp config appsettings list -g rg-init-bt-apps -n as-api-agency-bt-apps --query "[?name=='RUN_MIGRATIONS'].value" -o tsv`
+4. `IMPORT_CONFIRM` tidak ada (cek namanya saja, seperti perintah di atas dengan `.name`).
+5. Cek `DB_USERNAME` app (nama user, bukan rahasia) dengan perintah yang sama. Kalau berbeda dari admin
+   yang dipakai untuk dump/restore, Rollback B3 langkah 3 wajib diikuti
+   `GRANT ALL ON SCHEMA public TO <user app>; GRANT ALL ON ALL TABLES IN SCHEMA public TO <user app>; GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO <user app>;`
+   Tanpa itu objek hasil restore milik admin, dan image lama gagal dengan "permission denied".
+6. Catat untuk rollback: sha BE yang sedang jalan (`"build"` di `GET <SWA>/api/v1/health`) dan run
+   workflow SPA terakhir yang hijau di `agency-web-react`.
+
+**Urutan (di luar jam kerja, hindari 02:30 UTC = 09:30 WIB saat `audit:archive` jalan):**
+0. **Dump `db_agency` tepat sebelum push**, di dalam jendela pemeliharaan; dump yang lebih tua kehilangan
+   penulisan sesudahnya. Ini satu-satunya jalur rollback. Dari IP kantor yang ada di firewall
+   `psq-bt-apps`, password admin dari Key Vault (`pg-admin-password`) di environment, jangan di file:
+
+   ```bash
+   pg_dump --format=custom --no-owner --host <host psq-bt-apps> --username <admin> --dbname db_agency --file db_agency-preB3-<YYYYMMDD-HHMM>.dump
+   pg_restore --list db_agency-preB3-<YYYYMMDD-HHMM>.dump | head   # dump bisa dibaca
+   ```
+
+1. **Push BE `production`.** `deploy.yml` menjalankan `quality.yml` (audit, Pint, SQLite, job PostgreSQL),
+   lalu build, swap, dan gerbang health. Selama swap (beberapa menit) container lama masih mencari
+   `port_calls`, jadi board dan invoice menjawab 500 sampai container baru mengambil alih.
+2. **Cek API sebelum SPA** (login sebagai owner). Kalau satu saja gagal, jangan push FE; fix-forward atau
+   Rollback B3.
+   - `GET /api/v1/health` menyebut sha baru.
+   - `/api/v1/job-orders?status=ongoing` menjawab 200 dan **setiap** baris punya `jo_number` (bukti
+     migrasi benar-benar jalan; gerbang health tidak membuktikannya).
+   - `/api/v1/port-calls?status=ongoing` menjawab 200 (alias).
+   - Layar Roles terbuka dan Ops masih memegang `joborders.manage`.
+   - Jejak audit menampilkan baris lama sebagai `JobOrder`.
+3. **Push FE `production`**, lalu minta pengguna **reload** (keputusan owner Q5 (a)).
+4. **Cek SPA:** `/job-orders` tampil dengan kolom nomor JO, `/board?status=ongoing` di-redirect, form JO
+   menampilkan dua PIC, form klien menampilkan mata uang dan termin. Jangan membuat JO uji di produksi:
+   setiap JO memakai satu nomor nyata.
+
+**Yang terjadi pada data lama (sengaja):**
+- Semua JO lama, termasuk yang terhapus, mendapat nomor per tahun WIB, urut `created_at`. Penghitung
+  per tahun berhenti di nomor terakhir, jadi JO baru melanjutkan.
+- Mata uang JO lama (keputusan owner Q1 (b)): kalau semua invoice billable-nya (bukan draft, atau draft
+  yang punya baris) bermata uang sama, JO mengambil mata uang itu; selain itu USD. Semua draft invoice
+  yang belum punya baris (termasuk master draft, juga draft kosong yang dibuat Finance dengan mata uang
+  lain) ikut mata uang JO, jadi draft kosong milik JO tanpa invoice billable menjadi USD. Aturan yang
+  sama berlaku sesudah rilis setiap kali mata uang JO diubah.
+- JO lama tanpa PIC akun tetap menampilkan teks PIC lamanya (`pic_internal`, kini read-only).
+
+**Akibat yang diketahui selama jendela deploy (diterima owner, Q5 (a)):** tab yang masih memuat bundle
+lama, sampai reload,
+- tidak menampilkan tombol tulis board (capability sudah berganti nama, `/auth/me` tanpa alias);
+- menampilkan kolom kapal di daftar invoice dan kartu "Active" eksekutif kosong;
+- gagal menyimpan edit invoice dengan 422 (bundle lama mengirim id JO dari kunci yang sudah berganti nama);
+- menyimpan form JO dengan jawaban 200 tanpa mengubah PIC: `picInternal` kini diabaikan.
+
+Jangan menyimpan layar Roles selama swap: container lama menulis `portcalls.*` kembali, dan izin JO
+yang diberikan lewat matriks hilang. Kalau terlanjur, simpan ulang matriksnya sesudah swap.
+
+**Rollback B3:**
+- Prosedur Rollback umum di bawah ("arahkan kembali ke sha sebelumnya") **tidak berlaku**: image lama
+  mengharapkan `port_calls`. `migrate:rollback` juga tidak bisa dijalankan (database privat, image tanpa
+  sshd), dan kalaupun bisa, `down()` + `up()` migrasi `100004` memberi semua JO nomor baru.
+- Pilihan pertama: fix-forward. Kalau harus mundur:
+  1. `az webapp stop -g rg-init-bt-apps -n as-api-agency-bt-apps`
+  2. Kosongkan `db_agency`. **Jangan** `pg_restore --clean` ke database yang masih berisi skema B3:
+     `--clean` hanya menghapus objek yang ada di dump, jadi `job_orders` dan `document_counters`
+     tertinggal dan deploy B3 berikutnya mati di `relation "document_counters" already exists`
+     (terbukti 2026-10-29 di database sekali pakai). Salah satu:
+     - dari database `postgres`: `DROP DATABASE db_agency WITH (FORCE); CREATE DATABASE db_agency;`
+     - atau di dalam `db_agency`: `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`
+  3. `pg_restore --no-owner --host <host> --username <admin> --dbname db_agency db_agency-preB3-<…>.dump`
+     (plus `GRANT` dari prasyarat 5 kalau perlu). Cek: `port_calls` ada, `job_orders` dan
+     `document_counters` tidak ada, migrasi terakhir di tabel `migrations` =
+     `2026_10_29_090001_widen_activity_log_subject_id`.
+  4. `az webapp config container set -g rg-init-bt-apps -n as-api-agency-bt-apps --container-image-name acrbtapps.azurecr.io/agency-api:<sha-sebelumnya>`
+  5. `az webapp start -g rg-init-bt-apps -n as-api-agency-bt-apps`, lalu `GET <SWA>/api/v1/health` harus
+     menyebut `"build":"<sha-sebelumnya>"` dan `"status":"ok"`.
+  6. Di `agency-web-react`, buka run workflow SPA terakhir yang hijau sebelum B3 (prasyarat 6), lalu
+     "Re-run all jobs".
+  7. Semua penulisan sesudah dump hilang; beri tahu pengguna. Nomor JO yang sempat terbit sesudah dump
+     akan diterbitkan lagi untuk JO lain saat B3 di-deploy ulang (database hasil restore tidak punya
+     `document_counters`); tarik kembali nomor yang sudah dikirim ke klien. Branch `production` BE masih
+     memuat commit B3, jadi push berikutnya men-deploy B3 lagi. Jangan push sampai perbaikannya siap.
+
+**Sesudah rilis:** di B4, hapus alias `port-calls`, input `portCallId`, dan `JobOrderRouteAliasTest`.
+
 ## Rilis 2026-10-29: hotfix login (`activity_log.subject_id`)
 
 Sejak deploy 2026-10-26 setiap login di produksi menjawab 500. `Audit::record()` mencatat user (id
@@ -147,46 +246,19 @@ sama persis dengan model dua-tim sebelumnya; login lama tetap sah.
   sudah punya dua akun yang beda huruf saja — cek sebelum rilis:
   `SELECT lower(email), count(*) FROM users GROUP BY 1 HAVING count(*) > 1;`
 
-## Impor data invoice (sekali jalan)
+## Impor data invoice (dipensiunkan di B3, 2026-10-29)
 
-Dua invoice asli PT. AST — `0376/AST.INV/V/2026` (MACDOW 5, proforma, IDR 290.640.220) dan
-`0354/AST.INV/V/2026` (TAHA ASSAFA, final, USD 69.539,66) — diimpor dari workbook Excel-nya oleh
-`php artisan agency:import-sample-data`. Daftar invoice, sheet, nomor, tipe dan status ada di
-`config/agency.php`; isi (klien, kapal, baris) dibaca dari file. Workbook berisi data pribadi
-(nama kru, pasien) dan **tidak pernah masuk git**: dibaca dari Blob `agency-invoices/imports/`.
-
-**Deviasi dari D9** (disetujui owner 2026-10-25): impor ini dipicu dari entrypoint container
-lewat `IMPORT_CONFIRM`, karena image tidak punya sshd untuk menjalankan perintah manual.
-
-Urutan:
-
-1. **Backup database dulu.** Pastikan backup otomatis `psq-bt-apps` aktif, lalu buat backup
-   on-demand sebelum `IMPORT_CONFIRM` diisi.
-2. Pastikan prasyarat lampiran di atas sudah ada (container `agency-invoices`, aturan jaringan
-   subnet `snet-app-bt-apps`, setting `ATTACHMENT_DISK`/`AZURE_STORAGE_*`).
-3. Unggah kedua file dengan nama persis seperti di `config/agency.php` ke
-   `agency-invoices/imports/`. Firewall `sabtapps` menolak semua kecuali satu IP: **tambahkan IP
-   Anda sementara** di networking storage account saat mengunggah, lalu hapus lagi.
-4. Isi App Setting `IMPORT_CONFIRM=import-ast-samples-2026` dan restart app. Entrypoint
-   menjalankan impor setelah migrasi, dengan batas waktu 60 detik.
-5. Cek log container: `[IMPORT] … lines, total …` per invoice, atau `[IMPORT-ERROR] …`.
-   Kegagalan, timeout, maupun nilai `IMPORT_CONFIRM` yang salah **tidak** mematikan container —
-   app tetap menyala, jadi baca lognya.
-6. **Hapus `IMPORT_CONFIRM`** setelah data masuk. Menjalankan ulang aman (invoice yang sudah ada,
-   termasuk yang dihapus Finance, dilewati; klien/kapal yang sudah ada tidak ditimpa), tapi
-   tidak ada alasan membiarkannya.
-7. File di `imports/` boleh dihapus setelah impor selesai.
-
-Yang diimpor hanya isi file: baris dengan tanggal Excel di awal deskripsi (`[07.04.2026] …`),
-cost 0 dan tanpa kategori — Finance yang mengisinya. Status kedua invoice `sent` (aturan owner
-"jika ragu, pakai sent"); port call `departed` tanpa ETA/ETD/lokasi. Ekstensi PHP `zip` yang
-dibutuhkan pembaca Excel ada di image (`docker-php-ext-install … zip …` di `Dockerfile`).
+`agency:import-sample-data` dan blok `IMPORT_CONFIRM` di `docker/entrypoint.sh` dihapus di B3: perintah itu
+menulis ke skema lama (`port_calls`). Data yang sudah diimpor tetap ada. Kalau App Setting `IMPORT_CONFIRM`
+masih ada di `as-api-agency-bt-apps`, hapus saja — tidak ada lagi yang membacanya. Penggantinya (importer
+pekerjaan berjalan) dijadwalkan di B13.
 
 ## Rollback
 
 Tidak ada rollback otomatis: saat gerbang health gagal, migrasi biasanya sudah jalan, dan image
 lama di atas skema baru sering lebih buruk. Pengecualian: rilis hotfix 2026-10-29 aman dikembalikan
-dengan cara ini saja (lihat bagian rilisnya). Baca log dulu:
+dengan cara ini saja (lihat bagian rilisnya). Prosedur di bagian ini **tidak berlaku untuk B3**; lihat
+"Rollback B3" di bagian Rilis B3. Baca log dulu:
 
 ```powershell
 az webapp log tail -g rg-init-bt-apps -n as-api-agency-bt-apps

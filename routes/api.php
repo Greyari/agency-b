@@ -12,8 +12,8 @@ use App\Http\Controllers\Api\InvoiceActivityController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\InvoiceLineAttachmentController;
 use App\Http\Controllers\Api\InvoiceLineController;
+use App\Http\Controllers\Api\JobOrderController;
 use App\Http\Controllers\Api\PermissionController;
-use App\Http\Controllers\Api\PortCallController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\SessionController;
 use App\Http\Controllers\Api\UserBatchController;
@@ -76,13 +76,24 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::put('clients/{client}', [ClientController::class, 'update'])->middleware('can_do:clients.manage');
         Route::delete('clients/{client}', [ClientController::class, 'destroy'])->middleware('can_do:clients.delete');
 
-        /* ── Port calls ───────────────────────────────────────────────────── */
-        Route::get('port-calls', [PortCallController::class, 'index']);
-        Route::post('port-calls', [PortCallController::class, 'store'])->middleware('can_do:portcalls.manage');
-        Route::put('port-calls/{portCall}', [PortCallController::class, 'update'])->middleware('can_do:portcalls.manage');
-        Route::post('port-calls/{portCall}/status', [PortCallController::class, 'setStatus'])->middleware('can_do:portcalls.manage');
-        Route::post('port-calls/{portCall}/follow-ups', [PortCallController::class, 'addFollowUp'])->middleware('can_do:portcalls.manage');
-        Route::delete('port-calls/{portCall}', [PortCallController::class, 'destroy'])->middleware('can_do:portcalls.delete');
+        /* ── Job orders ───────────────────────────────────────────────────── */
+        // Registered twice: under job-orders, and under the old port-calls URLs for ONE release (B3) so a
+        // browser tab still running the previous SPA bundle keeps working while the API deploys. Remove the
+        // port-calls registration in B4. Both use {jobOrder}: implicit binding matches by parameter name.
+        $jobOrderRoutes = function (): void {
+            Route::get('/', [JobOrderController::class, 'index']);
+            Route::post('/', [JobOrderController::class, 'store'])->middleware('can_do:joborders.manage');
+            Route::put('{jobOrder}', [JobOrderController::class, 'update'])->middleware('can_do:joborders.manage');
+            Route::post('{jobOrder}/status', [JobOrderController::class, 'setStatus'])->middleware('can_do:joborders.manage');
+            Route::post('{jobOrder}/follow-ups', [JobOrderController::class, 'addFollowUp'])->middleware('can_do:joborders.manage');
+            // PR (and Ops, who also raise them) writes requests onto the job order's draft.
+            Route::post('{jobOrder}/requests', [InvoiceLineController::class, 'storeRequest'])->middleware('can_do:requests.create');
+            Route::delete('{jobOrder}', [JobOrderController::class, 'destroy'])->middleware('can_do:joborders.delete');
+        };
+        // Users a job order can name as PIC. Only under job-orders: the old bundle never asks for it.
+        Route::get('job-orders/pic-options', [JobOrderController::class, 'picOptions'])->middleware('can_do:joborders.manage');
+        Route::prefix('job-orders')->group($jobOrderRoutes);
+        Route::prefix('port-calls')->group($jobOrderRoutes);
 
         /* ── Invoices ─────────────────────────────────────────────────────── */
         Route::get('invoices/next-number', [InvoiceController::class, 'nextNumber']);
@@ -101,9 +112,6 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::get('reports/profit', [ReportController::class, 'profit'])->middleware('can_do:reports.view');
 
         /* ── PR Requests / Invoice Lines ──────────────────────────────────── */
-        // PR (and Ops, who also raise them) writes requests onto the port call's draft.
-        Route::post('port-calls/{portCall}/requests', [InvoiceLineController::class, 'storeRequest'])->middleware('can_do:requests.create');
-
         // Finance moves or updates lines
         Route::put('invoice-lines/{invoiceLine}', [InvoiceLineController::class, 'update'])->middleware('can_do:invoices.manage');
 

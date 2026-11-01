@@ -19,7 +19,7 @@ class Client extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['name', 'legal_name', 'billing_address', 'contact_name', 'contact_email', 'contact_phone', 'is_active'])
+            ->logOnly(['name', 'legal_name', 'billing_address', 'contact_name', 'contact_email', 'contact_phone', 'is_active', 'default_currency', 'payment_terms_days'])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)
@@ -28,7 +28,7 @@ class Client extends BaseModel
 
     protected $fillable = [
         'name', 'legal_name', 'billing_address', 'contact_name',
-        'contact_email', 'contact_phone', 'synced_at', 'is_active',
+        'contact_email', 'contact_phone', 'synced_at', 'is_active', 'default_currency', 'payment_terms_days',
     ];
 
     protected function casts(): array
@@ -36,11 +36,12 @@ class Client extends BaseModel
         return [
             'is_active' => 'boolean',
             'synced_at' => 'datetime',
+            'payment_terms_days' => 'integer',
         ];
     }
 
-    public function portCalls(): HasMany
+    public function jobOrders(): HasMany
     {
-        return $this->hasMany(PortCall::class, 'owner_id');
+        return $this->hasMany(JobOrder::class, 'owner_id');
     }
 }

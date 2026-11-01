@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -36,8 +36,8 @@ class AuditCoverageTest extends TestCase
     private function line(): InvoiceLine
     {
         $vessel = AgencyVessel::create(['name' => 'Audit Vessel']);
-        $call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing']);
-        $invoice = Invoice::create(['port_call_id' => $call->id, 'invoice_number' => 'AUD-1', 'type' => 'proforma', 'currency' => 'USD', 'total' => 10]);
+        $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing']);
+        $invoice = Invoice::create(['job_order_id' => $call->id, 'invoice_number' => 'AUD-1', 'type' => 'proforma', 'currency' => 'USD', 'total' => 10]);
 
         return InvoiceLine::create(['invoice_id' => $invoice->id, 'description' => 'Fee', 'amount' => 10]);
     }

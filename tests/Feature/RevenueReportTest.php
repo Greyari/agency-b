@@ -3,7 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
@@ -13,7 +13,7 @@ class RevenueReportTest extends TestCase
 {
     use RefreshDatabase;
 
-    private PortCall $portCall;
+    private JobOrder $jobOrder;
 
     protected function setUp(): void
     {
@@ -21,7 +21,7 @@ class RevenueReportTest extends TestCase
         Passport::actingAs(User::factory()->create(['role' => 'Finance']));
 
         $vessel = AgencyVessel::create(['name' => 'MV OCEAN STAR']);
-        $this->portCall = PortCall::create([
+        $this->jobOrder = JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV OCEAN STAR',
             'status' => 'departed',
@@ -31,7 +31,7 @@ class RevenueReportTest extends TestCase
     private function invoice(string $number, string $currency, string $status, float $amount): void
     {
         $id = $this->postJson('/api/v1/invoices', [
-            'portCallId' => $this->portCall->id,
+            'jobOrderId' => $this->jobOrder->id,
             'invoiceNumber' => $number,
             'currency' => $currency,
             'lines' => [['description' => 'Fee', 'amount' => $amount]],

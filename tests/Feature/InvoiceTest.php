@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
@@ -17,7 +17,7 @@ class InvoiceTest extends TestCase
 
     private User $user;
 
-    private PortCall $portCall;
+    private JobOrder $jobOrder;
 
     protected function setUp(): void
     {
@@ -27,7 +27,7 @@ class InvoiceTest extends TestCase
         Passport::actingAs($this->user);
 
         $vessel = AgencyVessel::create(['name' => 'MV OCEAN STAR', 'is_active' => true]);
-        $this->portCall = PortCall::create([
+        $this->jobOrder = JobOrder::create([
             'agency_vessel_id' => $vessel->id,
             'vessel_name' => 'MV OCEAN STAR',
             'status' => 'ongoing',
@@ -40,7 +40,7 @@ class InvoiceTest extends TestCase
     private function payload(array $overrides = []): array
     {
         return array_merge([
-            'portCallId' => $this->portCall->id,
+            'jobOrderId' => $this->jobOrder->id,
             'invoiceNumber' => '0376/AST.INV/V/2026',
             'type' => 'proforma',
             'currency' => 'USD',
@@ -119,7 +119,7 @@ class InvoiceTest extends TestCase
 
         // Minimal PUT omitting type/currency used to reset them to proforma/USD.
         $this->putJson("/api/v1/invoices/{$id}", [
-            'portCallId' => $this->portCall->id,
+            'jobOrderId' => $this->jobOrder->id,
             'invoiceNumber' => '0376/AST.INV/V/2026',
             'lines' => [['description' => 'Lump sum', 'amount' => 10]],
         ])->assertOk();
@@ -163,6 +163,27 @@ class InvoiceTest extends TestCase
 
         $this->deleteJson("/api/v1/invoices/{$id}")->assertStatus(422);
         $this->assertDatabaseHas('invoices', ['id' => $id, 'deleted_at' => null]);
+    }
+
+    public function test_the_list_filters_invoices_by_job_order_id(): void
+    {
+        $vessel = AgencyVessel::create(['name' => 'MV OTHER STAR', 'is_active' => true]);
+        $other = JobOrder::create([
+            'agency_vessel_id' => $vessel->id,
+            'vessel_name' => 'MV OTHER STAR',
+            'status' => 'ongoing',
+        ]);
+
+        $idA = $this->postJson('/api/v1/invoices', $this->payload())->assertCreated()->json('data.id');
+        $idB = $this->postJson('/api/v1/invoices', $this->payload([
+            'jobOrderId' => $other->id,
+            'invoiceNumber' => '0377/AST.INV/V/2026',
+        ]))->assertCreated()->json('data.id');
+
+        $response = $this->getJson('/api/v1/invoices?jobOrderId='.$this->jobOrder->id)->assertOk();
+
+        $this->assertSame([$idA], collect($response->json('data'))->pluck('id')->all());
+        $this->assertNotContains($idB, collect($response->json('data'))->pluck('id')->all());
     }
 
     public function test_next_number_suggests_the_following_sequence(): void

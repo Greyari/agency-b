@@ -9,7 +9,7 @@ use App\Models\Client;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineAttachment;
 use App\Models\InvoiceLineCategory;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Route;
@@ -50,13 +50,22 @@ class RoleAccessMatrixTest extends TestCase
         ['PUT', 'clients/{client}', self::OPS],
         ['DELETE', 'clients/{client}', self::ADMIN],
 
+        ['GET', 'job-orders', self::ALL],
+        ['GET', 'job-orders/pic-options', self::OPS],
+        ['POST', 'job-orders', self::OPS],
+        ['PUT', 'job-orders/{jobOrder}', self::OPS],
+        ['POST', 'job-orders/{jobOrder}/status', self::OPS],
+        ['POST', 'job-orders/{jobOrder}/follow-ups', self::OPS],
+        ['POST', 'job-orders/{jobOrder}/requests', ['Admin', 'Ops', 'PR']],
+        ['DELETE', 'job-orders/{jobOrder}', self::ADMIN],
+        // Old URLs, one release only (B3); removed in B4 together with the route registration.
         ['GET', 'port-calls', self::ALL],
         ['POST', 'port-calls', self::OPS],
-        ['PUT', 'port-calls/{portCall}', self::OPS],
-        ['POST', 'port-calls/{portCall}/status', self::OPS],
-        ['POST', 'port-calls/{portCall}/follow-ups', self::OPS],
-        ['POST', 'port-calls/{portCall}/requests', ['Admin', 'Ops', 'PR']],
-        ['DELETE', 'port-calls/{portCall}', self::ADMIN],
+        ['PUT', 'port-calls/{jobOrder}', self::OPS],
+        ['POST', 'port-calls/{jobOrder}/status', self::OPS],
+        ['POST', 'port-calls/{jobOrder}/follow-ups', self::OPS],
+        ['POST', 'port-calls/{jobOrder}/requests', ['Admin', 'Ops', 'PR']],
+        ['DELETE', 'port-calls/{jobOrder}', self::ADMIN],
 
         ['GET', 'invoices/next-number', self::ALL],
         ['GET', 'invoices/export', self::ALL],
@@ -201,7 +210,7 @@ class RoleAccessMatrixTest extends TestCase
     {
         $client = Client::create(['name' => 'Fx Client '.Str::random(8)]);
         $vessel = AgencyVessel::create(['name' => 'Fx Vessel '.Str::random(8)]);
-        $call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing']);
+        $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing']);
         $invoice = $call->invoices()->create(['invoice_number' => 'T-'.Str::random(8), 'type' => 'proforma', 'status' => 'draft', 'currency' => 'USD', 'total' => 0]);
         $line = InvoiceLine::create(['invoice_id' => $invoice->id, 'description' => 'Fx line', 'amount' => 1]);
         $attachment = InvoiceLineAttachment::create(['invoice_line_id' => $line->id, 'file_path' => 'fx/none.pdf', 'file_name' => 'none.pdf']);
@@ -213,7 +222,7 @@ class RoleAccessMatrixTest extends TestCase
         return [
             '{client}' => $client->id,
             '{vessel}' => $vessel->id,
-            '{portCall}' => $call->id,
+            '{jobOrder}' => $call->id,
             '{invoice}' => $invoice->id,
             '{invoiceLine}' => $line->id,
             '{attachment}' => $attachment->id,

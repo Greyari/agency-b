@@ -5,7 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -16,8 +16,8 @@ class ExecutiveDashboardController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        // 1. Count of Active Port Calls (enquiry, ongoing)
-        $activePortCalls = PortCall::whereIn('status', ['enquiry', 'ongoing'])->count();
+        // 1. Count of Active Job Orders (enquiry, ongoing)
+        $activeJobOrders = JobOrder::whereIn('status', ['enquiry', 'ongoing'])->count();
 
         // 2. Count of Unpaid Invoices (sent), counted like the revenue report
         $unpaidInvoices = Invoice::countedAsRevenue()->where('invoices.status', 'sent')->count();
@@ -38,7 +38,7 @@ class ExecutiveDashboardController extends Controller
             ->get();
 
         return response()->json([
-            'activePortCalls' => $activePortCalls,
+            'activeJobOrders' => $activeJobOrders,
             'unpaidInvoices' => $unpaidInvoices,
             'profitPerMonth' => $profitPerMonth,
         ]);

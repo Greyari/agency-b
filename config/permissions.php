@@ -27,9 +27,9 @@ return [
     'capabilities' => [
         'clients.manage' => ['group' => 'Operations', 'label' => 'Create and edit clients', 'roles' => ['Admin', 'Ops']],
         'clients.delete' => ['group' => 'Operations', 'label' => 'Delete clients', 'roles' => ['Admin']],
-        'portcalls.manage' => ['group' => 'Operations', 'label' => 'Create and edit port calls, follow-ups and status', 'roles' => ['Admin', 'Ops']],
-        'portcalls.delete' => ['group' => 'Operations', 'label' => 'Delete port calls', 'roles' => ['Admin']],
-        'requests.create' => ['group' => 'Operations', 'label' => 'Raise PR requests on a port call', 'roles' => ['Admin', 'Ops', 'PR']],
+        'joborders.manage' => ['group' => 'Operations', 'label' => 'Create and edit job orders, follow-ups and status', 'roles' => ['Admin', 'Ops']],
+        'joborders.delete' => ['group' => 'Operations', 'label' => 'Delete job orders', 'roles' => ['Admin']],
+        'requests.create' => ['group' => 'Operations', 'label' => 'Raise PR requests on a job order', 'roles' => ['Admin', 'Ops', 'PR']],
         'vessels.create' => ['group' => 'Operations', 'label' => 'Add vessels', 'roles' => ['Admin', 'Ops']],
         'vessels.manage' => ['group' => 'Operations', 'label' => 'Edit and delete vessels', 'roles' => ['Admin']],
 

@@ -34,8 +34,8 @@ class PermissionMatrixTest extends TestCase
     {
         $registry = app(PermissionRegistry::class);
 
-        $this->assertTrue($registry->allows('Ops', 'portcalls.manage'));
-        $this->assertFalse($registry->allows('Finance', 'portcalls.manage'));
+        $this->assertTrue($registry->allows('Ops', 'joborders.manage'));
+        $this->assertFalse($registry->allows('Finance', 'joborders.manage'));
         $this->assertTrue($registry->allows('Finance', 'invoices.manage'));
         $this->assertFalse($registry->allows('Ops', 'invoices.manage'));
         $this->assertTrue($registry->allows('PR', 'requests.create'));

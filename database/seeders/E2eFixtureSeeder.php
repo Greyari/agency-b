@@ -4,19 +4,19 @@ namespace Database\Seeders;
 
 use App\Models\AgencyVessel;
 use App\Models\Client;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
- * Bulk fixtures for the Playwright suite in agency-web-react/e2e: enough clients, vessels and port calls
+ * Bulk fixtures for the Playwright suite in agency-web-react/e2e: enough clients, vessels and job orders
  * to prove that dropdowns and lists behave with thousands of rows.
  *
  * Refuses to run anywhere except a SQLite database, so it can never be pointed at the demo or production
  * PostgreSQL by accident. Idempotent: rows carry the "E2E " name prefix and only the missing ones are added.
  *
- *   php artisan db:seed --class=E2eFixtureSeeder          (E2E_CLIENTS / E2E_VESSELS / E2E_PORT_CALLS tune the counts)
+ *   php artisan db:seed --class=E2eFixtureSeeder          (E2E_CLIENTS / E2E_VESSELS / E2E_JOB_ORDERS tune the counts)
  */
 class E2eFixtureSeeder extends Seeder
 {
@@ -26,9 +26,9 @@ class E2eFixtureSeeder extends Seeder
     private ?array $counts = null;
 
     /** Override the env-driven counts (used by the test suite). */
-    public function withCounts(int $clients, int $vessels, int $portCalls): static
+    public function withCounts(int $clients, int $vessels, int $jobOrders): static
     {
-        $this->counts = [$clients, $vessels, $portCalls];
+        $this->counts = [$clients, $vessels, $jobOrders];
 
         return $this;
     }
@@ -46,13 +46,13 @@ class E2eFixtureSeeder extends Seeder
         [$clients, $vessels, $calls] = $this->counts ?? [
             (int) env('E2E_CLIENTS', 1500),
             (int) env('E2E_VESSELS', 1200),
-            (int) env('E2E_PORT_CALLS', 400),
+            (int) env('E2E_JOB_ORDERS', 400),
         ];
 
         DB::transaction(function () use ($clients, $vessels, $calls) {
             $this->clients($clients);
             $this->vessels($vessels);
-            $this->portCalls($calls);
+            $this->jobOrders($calls);
         });
     }
 
@@ -82,9 +82,9 @@ class E2eFixtureSeeder extends Seeder
         }
     }
 
-    private function portCalls(int $wanted): void
+    private function jobOrders(int $wanted): void
     {
-        $have = PortCall::where('vessel_name', 'like', self::PREFIX.'%')->count();
+        $have = JobOrder::where('vessel_name', 'like', self::PREFIX.'%')->count();
         $vessels = AgencyVessel::where('name', 'like', self::PREFIX.'%')->orderBy('name')->get();
         $clients = Client::where('name', 'like', self::PREFIX.'%')->orderBy('name')->get();
         if ($vessels->isEmpty() || $clients->isEmpty()) {
@@ -97,7 +97,7 @@ class E2eFixtureSeeder extends Seeder
             $client = $clients[mt_rand(0, $clients->count() - 1)];
             $eta = now()->addDays(mt_rand(-60, 30));
 
-            PortCall::create([
+            JobOrder::create([
                 'agency_vessel_id' => $vessel->id,
                 'vessel_name' => $vessel->name,
                 'owner_id' => $client->id,

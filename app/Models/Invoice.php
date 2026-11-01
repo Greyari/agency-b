@@ -28,7 +28,7 @@ class Invoice extends BaseModel
     public const REPORT_DATE_SQL = 'DATE(COALESCE(invoices.invoice_date, invoices.sent_at, invoices.created_at))';
 
     protected $fillable = [
-        'port_call_id', 'client_id', 'invoice_number', 'type', 'currency',
+        'job_order_id', 'client_id', 'invoice_number', 'type', 'currency',
         'invoice_date', 'billed_to', 'status', 'total', 'notes', 'sent_at', 'paid_at',
     ];
 
@@ -42,9 +42,9 @@ class Invoice extends BaseModel
         ];
     }
 
-    public function portCall(): BelongsTo
+    public function jobOrder(): BelongsTo
     {
-        return $this->belongsTo(PortCall::class);
+        return $this->belongsTo(JobOrder::class);
     }
 
     public function client(): BelongsTo

@@ -6,7 +6,7 @@ use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineCategory;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
@@ -14,13 +14,13 @@ use Tests\TestCase;
 
 /**
  * PUT /invoice-lines/{id}: Finance edits one line or moves it to another invoice of
- * the same port call (the "split" dialog).
+ * the same job order (the "split" dialog).
  */
 class InvoiceLineUpdateTest extends TestCase
 {
     use RefreshDatabase;
 
-    private PortCall $call;
+    private JobOrder $call;
 
     private Invoice $invoice;
 
@@ -41,17 +41,17 @@ class InvoiceLineUpdateTest extends TestCase
         $this->invoice->recalculateTotal();
     }
 
-    private function makeCall(string $vessel): PortCall
+    private function makeCall(string $vessel): JobOrder
     {
         $v = AgencyVessel::create(['name' => $vessel]);
 
-        return PortCall::create(['agency_vessel_id' => $v->id, 'vessel_name' => $vessel, 'status' => 'ongoing']);
+        return JobOrder::create(['agency_vessel_id' => $v->id, 'vessel_name' => $vessel, 'status' => 'ongoing']);
     }
 
-    private function makeInvoice(PortCall $call, string $number, string $status = 'draft'): Invoice
+    private function makeInvoice(JobOrder $call, string $number, string $status = 'draft'): Invoice
     {
         return Invoice::create([
-            'port_call_id' => $call->id, 'invoice_number' => $number, 'type' => 'proforma', 'status' => $status,
+            'job_order_id' => $call->id, 'invoice_number' => $number, 'type' => 'proforma', 'status' => $status,
         ]);
     }
 
@@ -112,7 +112,7 @@ class InvoiceLineUpdateTest extends TestCase
         $this->assertSame($this->invoice->id, $this->line->fresh()->invoice_id);
     }
 
-    public function test_a_line_cannot_move_to_another_port_calls_invoice(): void
+    public function test_a_line_cannot_move_to_another_job_orders_invoice(): void
     {
         $foreign = $this->makeInvoice($this->makeCall('MACDOW 5'), 'INV-OTHER');
 

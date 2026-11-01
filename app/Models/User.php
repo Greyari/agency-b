@@ -14,8 +14,8 @@ use Laravel\Passport\HasApiTokens;
 /**
  * Agency operator account. Two-team model (owner decision 2026-07-15):
  * - Admin    — full access, user management
- * - Ops      — ships & marketing: port-call board, follow-ups, clients, vessels
- * - Finance  — invoices for those port calls
+ * - Ops      — ships & marketing: job-order board, follow-ups, clients, vessels
+ * - Finance  — invoices for those job orders
  * Every role can READ everything; writes are gated per team in routes/api.php.
  * `id` stays bigint for Passport oauth_* compatibility.
  */
@@ -28,7 +28,7 @@ class User extends Authenticatable
 
     public const ROLES = ['Admin', 'Ops', 'Finance', 'PR'];
 
-    /** Roles allowed to write port calls, follow-ups, clients, vessels. */
+    /** Roles allowed to write job orders, follow-ups, clients, vessels. */
     public const OPS_ROLES = ['Admin', 'Ops'];
 
     /** Roles allowed to write invoices. */

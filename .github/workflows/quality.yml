@@ -128,6 +128,6 @@ jobs:
           chmod 600 storage/oauth-private.key storage/oauth-public.key
 
       # The PHPUnit binary directly: the job's DB_* reach it unchanged, and Collision's printer
-      # (`artisan test`) adds nothing to a five-test suite.
+      # (`artisan test`) adds nothing to a small suite.
       - name: Integration tests (PostgreSQL)
         run: php vendor/phpunit/phpunit/phpunit --testsuite Integration

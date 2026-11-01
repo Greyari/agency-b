@@ -7,7 +7,7 @@ use App\Models\AgencyVessel;
 use App\Models\Client;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineCategory;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
@@ -28,7 +28,7 @@ class InvoiceExportTest extends TestCase
     {
         $client = Client::create(['name' => 'Export Client']);
         $vessel = AgencyVessel::create(['name' => 'MV EXPORT']);
-        $call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing', 'owner_id' => $client->id, 'owner_name' => $client->name]);
+        $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing', 'owner_id' => $client->id, 'owner_name' => $client->name]);
         $invoice = $call->invoices()->create(['client_id' => $client->id, 'invoice_number' => '0001/AST.INV/X/2026', 'type' => 'final', 'status' => 'sent', 'currency' => 'USD', 'total' => 150]);
         $category = InvoiceLineCategory::create(['name' => 'Pilotage']);
         InvoiceLine::create(['invoice_id' => $invoice->id, 'description' => 'Pilot fee', 'amount' => 150, 'category_id' => $category->id]);

@@ -211,7 +211,7 @@ class ProfileTest extends TestCase
         $user = $this->actingAsRole('Ops', ['must_change_password' => true]);
 
         // Everything that is not part of choosing a new password is refused, with a code the SPA can act on.
-        foreach (['/api/v1/clients', '/api/v1/port-calls', '/api/v1/invoices', '/api/v1/dashboard', '/api/v1/vessels'] as $path) {
+        foreach (['/api/v1/clients', '/api/v1/job-orders', '/api/v1/invoices', '/api/v1/dashboard', '/api/v1/vessels'] as $path) {
             $this->getJson($path)->assertForbidden()->assertJsonPath('code', 'password_change_required');
         }
 

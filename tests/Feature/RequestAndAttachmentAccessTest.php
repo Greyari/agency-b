@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -22,7 +22,7 @@ class RequestAndAttachmentAccessTest extends TestCase
 {
     use RefreshDatabase;
 
-    private PortCall $call;
+    private JobOrder $call;
 
     private Invoice $invoice;
 
@@ -40,7 +40,7 @@ class RequestAndAttachmentAccessTest extends TestCase
         ]);
 
         $vessel = AgencyVessel::create(['name' => 'YEW CHOON 7']);
-        $this->call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'YEW CHOON 7', 'status' => 'ongoing']);
+        $this->call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'YEW CHOON 7', 'status' => 'ongoing']);
         $this->invoice = $this->call->openDraft(null);
         $this->line = $this->invoice->lines()->create(['description' => 'Agency fee', 'amount' => 1000]);
     }
@@ -61,7 +61,7 @@ class RequestAndAttachmentAccessTest extends TestCase
     {
         $this->loginAs('Finance');
 
-        $this->postJson("/api/v1/port-calls/{$this->call->id}/requests", ['description' => 'Visa'])->assertForbidden();
+        $this->postJson("/api/v1/job-orders/{$this->call->id}/requests", ['description' => 'Visa'])->assertForbidden();
     }
 
     public function test_pr_and_ops_can_raise_a_pr_request(): void
@@ -69,7 +69,7 @@ class RequestAndAttachmentAccessTest extends TestCase
         foreach (['PR', 'Ops', 'Admin'] as $role) {
             $this->loginAs($role);
 
-            $this->postJson("/api/v1/port-calls/{$this->call->id}/requests", ['description' => "Visa ({$role})"])->assertCreated();
+            $this->postJson("/api/v1/job-orders/{$this->call->id}/requests", ['description' => "Visa ({$role})"])->assertCreated();
         }
     }
 

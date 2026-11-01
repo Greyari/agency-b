@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineAttachment;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use App\Support\AttachmentStorage;
 use AzureOss\Storage\BlobLaravel\AzureStorageBlobAdapter;
@@ -36,7 +36,7 @@ class AttachmentStorageTest extends TestCase
         Passport::actingAs(User::factory()->create(['role' => 'Finance']));
 
         $vessel = AgencyVessel::create(['name' => 'MACDOW 5']);
-        $call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MACDOW 5', 'status' => 'ongoing']);
+        $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MACDOW 5', 'status' => 'ongoing']);
         $this->line = $call->openDraft(null)->lines()->create(['description' => 'Towing', 'amount' => 46695000]);
     }
 

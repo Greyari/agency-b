@@ -6,7 +6,7 @@ use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLineAttachment;
 use App\Models\InvoiceLineCategory;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
@@ -39,11 +39,11 @@ class ConvertToFinalTest extends TestCase
         Passport::actingAs(User::factory()->create(['role' => 'Admin']));
 
         $vessel = AgencyVessel::create(['name' => 'MACDOW 5']);
-        $call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MACDOW 5', 'status' => 'ongoing']);
+        $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MACDOW 5', 'status' => 'ongoing']);
         $this->category = InvoiceLineCategory::create(['name' => 'Hospitalization']);
 
         $this->proforma = Invoice::create([
-            'port_call_id' => $call->id, 'invoice_number' => '0376/AST.INV/V/2026', 'type' => 'proforma', 'currency' => 'IDR',
+            'job_order_id' => $call->id, 'invoice_number' => '0376/AST.INV/V/2026', 'type' => 'proforma', 'currency' => 'IDR',
         ]);
         $line = $this->proforma->lines()->create([
             'description' => 'Hospitalization cost', 'category_id' => $this->category->id,

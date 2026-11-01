@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLineCategory;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -21,7 +21,7 @@ class ReportCountingTest extends TestCase
 {
     use RefreshDatabase;
 
-    private PortCall $call;
+    private JobOrder $call;
 
     private InvoiceLineCategory $category;
 
@@ -32,7 +32,7 @@ class ReportCountingTest extends TestCase
         Passport::actingAs(User::factory()->create(['role' => 'Finance']));
 
         $vessel = AgencyVessel::create(['name' => 'TAHA ASSAFA']);
-        $this->call = PortCall::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'TAHA ASSAFA', 'status' => 'departed']);
+        $this->call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'TAHA ASSAFA', 'status' => 'departed']);
         $this->category = InvoiceLineCategory::create(['name' => 'Agency Fee']);
     }
 
@@ -42,7 +42,7 @@ class ReportCountingTest extends TestCase
     private function invoice(string $number, string $type, string $status, float $amount, float $cost, array $attributes = []): Invoice
     {
         $invoice = Invoice::create([
-            'port_call_id' => $this->call->id, 'invoice_number' => $number, 'type' => $type, 'status' => $status,
+            'job_order_id' => $this->call->id, 'invoice_number' => $number, 'type' => $type, 'status' => $status,
             'currency' => 'USD', 'invoice_date' => '2026-05-10', ...$attributes,
         ]);
         $invoice->lines()->create([

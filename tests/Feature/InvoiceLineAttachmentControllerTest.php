@@ -6,7 +6,7 @@ use App\Models\AgencyVessel;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineAttachment;
-use App\Models\PortCall;
+use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -34,9 +34,9 @@ class InvoiceLineAttachmentControllerTest extends TestCase
     private function createInvoiceLine()
     {
         $vessel = AgencyVessel::create(['name' => 'Test Vessel']);
-        $portCall = PortCall::create(['vessel_name' => 'Test', 'status' => 'ongoing', 'agency_vessel_id' => $vessel->id]);
+        $jobOrder = JobOrder::create(['vessel_name' => 'Test', 'status' => 'ongoing', 'agency_vessel_id' => $vessel->id]);
         $invoice = Invoice::create([
-            'port_call_id' => $portCall->id,
+            'job_order_id' => $jobOrder->id,
             'invoice_number' => 'INV-1',
             'type' => 'proforma',
             'currency' => 'USD',
