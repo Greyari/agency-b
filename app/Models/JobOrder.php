@@ -7,7 +7,6 @@ use App\Support\Audit;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Support\Str;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -95,45 +94,17 @@ class JobOrder extends BaseModel
         return $this->hasMany(Invoice::class);
     }
 
-    /** True once Finance has real work on it: an invoice with lines, or any invoice that left draft. */
-    public function hasBillableInvoices(): bool
+    public function items(): HasMany
     {
-        return $this->invoices()
-            ->where(fn ($q) => $q->where('status', '!=', 'draft')->orWhereHas('lines'))
-            ->exists();
+        return $this->hasMany(JobOrderItem::class);
     }
 
     /**
-     * The draft PR requests land on: the oldest proforma still in draft. Finance may
-     * renumber it at any time, so it is found by status, never by its DRAFT- placeholder.
+     * The currency is fixed once the job order has money attached to it: a job sheet item (priced in it when it was added)
+     * or any invoice, void included (it was printed in that currency).
      */
-    public function requestDraft(): ?Invoice
+    public function currencyLocked(): bool
     {
-        return $this->invoices()
-            ->where('type', 'proforma')
-            ->where('status', 'draft')
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->first();
-    }
-
-    /**
-     * Open an empty draft proforma under a placeholder number Finance replaces later.
-     * Every job order gets one at creation; a PR request opens another once the
-     * previous ones have all been sent.
-     */
-    public function openDraft(?string $createdBy): Invoice
-    {
-        $invoice = $this->invoices()->create([
-            'invoice_number' => 'DRAFT-'.Str::uuid(),
-            'type' => 'proforma',
-            'status' => 'draft',
-            'currency' => $this->currency ?? 'USD',
-            'total' => 0,
-        ]);
-        $invoice->created_by = $createdBy;
-        $invoice->save();
-
-        return $invoice;
+        return $this->items()->exists() || $this->invoices()->exists();
     }
 }

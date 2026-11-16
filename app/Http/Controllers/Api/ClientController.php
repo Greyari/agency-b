@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\Invoice;
 use App\Models\JobOrder;
+use App\Models\ServiceItemPrice;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -87,6 +88,13 @@ class ClientController extends Controller
         if (JobOrder::where('owner_id', $client->id)->exists()) {
             return response()->json([
                 'message' => 'This client has job orders; deactivate it instead of deleting.',
+            ], 422);
+        }
+
+        // A soft delete never fires the foreign key. The guard is here so a deleted client does not leave a price list behind.
+        if (ServiceItemPrice::where('client_id', $client->id)->exists()) {
+            return response()->json([
+                'message' => 'This client has catalog prices; deactivate it instead of deleting.',
             ], 422);
         }
 

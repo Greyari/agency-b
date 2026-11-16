@@ -23,3 +23,5 @@ tests
 Dockerfile
 docker-compose*.yml
 bootstrap/cache/*
+
+storage/e2e.sqlite*

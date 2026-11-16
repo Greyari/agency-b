@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "2556444481f8e1c965fa9658b92cf448",
+    "content-hash": "887278db36e2d95426f10052a0aaf336",
     "packages": [
         {
             "name": "azure-oss/identity",

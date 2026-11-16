@@ -2,341 +2,238 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Concerns\ParsesLookupParams;
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
-use App\Models\InvoiceLine;
-use Illuminate\Database\UniqueConstraintViolationException;
+use App\Models\JobOrder;
+use App\Services\InvoiceDrafts;
+use App\Services\InvoiceLifecycle;
+use App\Services\InvoicePdf;
+use App\Support\Audit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 
+/**
+ * Invoices, thin over InvoiceDrafts (a draft and its lines) and InvoiceLifecycle (the status moves). The rules live there.
+ *
+ * Everything from the client is validated before it reaches a query: on PostgreSQL a malformed uuid, a year 0 or a NUL byte is
+ * a 500 otherwise, and SQLite forgives all three. Payload keys are camelCase and so are the keys of a 422; responses are snake_case.
+ */
 class InvoiceController extends Controller
 {
-    private const WITH = ['jobOrder:id,jo_number,vessel_name,owner_name', 'client:id,name', 'lines', 'lines.attachments'];
+    use ParsesLookupParams;
 
+    private const JOB_ORDER = 'jobOrder:id,jo_number,vessel_name,owner_id,owner_name,currency,status';
+
+    private const WITH = [self::JOB_ORDER, 'lines.category:id,name', 'issuer:id,name'];
+
+    /** PostgreSQL refuses a NUL byte in text and invalid UTF-8 in any string (22021): the `u` flag makes the second one fail too. */
+    private const CLEAN_TEXT = 'regex:/^[^\x00]*$/u';
+
+    /** date_format accepts 0000-01-01, which PostgreSQL rejects (22008). */
+    private const DATE = ['bail', 'nullable', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2999-12-31'];
+
+    private const LINE_RULES = [
+        // `list`: the keys become sort_order, and a named key would be a 22P02.
+        'lines' => ['present', 'array', 'list', 'max:'.Invoice::MAX_LINES],
+        'lines.*' => ['array'],
+        'lines.*.jobOrderItemId' => ['bail', 'nullable', 'uuid'],
+        'lines.*.description' => ['nullable', 'string', 'max:2000', self::CLEAN_TEXT],
+        'lines.*.amount' => ['nullable', 'numeric', 'min:-9999999999999.99', 'max:9999999999999.99', 'decimal:0,2'],
+        'lines.*.percent' => ['nullable', 'numeric', 'gt:0', 'max:100', 'decimal:0,2'],
+    ];
+
+    public function __construct(
+        private readonly InvoiceDrafts $drafts,
+        private readonly InvoiceLifecycle $lifecycle,
+    ) {}
+
+    /**
+     * The filters of GET invoices, shared with GET invoices/export so the two cannot drift apart.
+     *
+     * @return array<string, mixed>
+     */
+    public static function filterRules(): array
+    {
+        return [
+            'status' => ['nullable', Rule::in(Invoice::STATUSES)],
+            'type' => ['nullable', Rule::in(Invoice::TYPES)],
+            'currency' => ['nullable', Rule::in(Invoice::CURRENCIES)],
+            'jobOrderId' => ['nullable', 'uuid'],
+            'clientId' => ['nullable', 'uuid'],
+            'from' => self::DATE,
+            'to' => self::DATE,
+            'search' => ['nullable', 'string', 'max:100', self::CLEAN_TEXT],
+        ];
+    }
+
+    /** GET /invoices — no lines on a list row: the total comes from an aggregate, and a real invoice can hold hundreds of lines. */
     public function index(Request $request): JsonResponse
     {
-        $query = Invoice::query()->with(self::WITH);
+        $filters = $request->validate(self::filterRules());
 
-        if ($status = $request->input('status')) {
-            $query->where('status', $status);
-        }
-
-        if ($type = $request->input('type')) {
-            $query->where('type', $type);
-        }
-
-        if ($currency = $request->input('currency')) {
-            $query->where('currency', $currency);
-        }
-
-        // `portCallId` is the pre-B3 spelling, still sent by a browser tab running the old SPA bundle. Accepted
-        // for one release, like the port-calls routes; remove in B4.
-        if ($jobOrderId = $request->input('jobOrderId', $request->input('portCallId'))) {
-            $query->where('job_order_id', $jobOrderId);
-        }
-
-        if ($clientId = $request->input('clientId')) {
-            $query->where('client_id', $clientId);
-        }
-
-        if ($from = $request->input('from')) {
-            $query->whereDate('invoice_date', '>=', $from);
-        }
-
-        if ($to = $request->input('to')) {
-            $query->whereDate('invoice_date', '<=', $to);
-        }
-
-        if ($search = $request->input('search')) {
-            $query->where(fn ($q) => $q
-                ->whereLike('invoice_number', "%{$search}%")
-                ->orWhereLike('billed_to', "%{$search}%"));
-        }
+        $query = Invoice::query()
+            ->with([self::JOB_ORDER])
+            ->withSum('lines as lines_sum', 'amount')
+            ->filtered($filters);
 
         return response()->json(
-            $query->orderByDesc('created_at')
-                ->paginate(max(1, min($request->integer('perPage', 25), 200)))
+            $query->orderByDesc('created_at')->orderByDesc('id')->paginate($this->perPage($request, 25, 200))
         );
     }
 
+    /** GET /invoices/{invoice} — with what was printed on the bank's side, and every version of this number in order. */
     public function show(Invoice $invoice): JsonResponse
     {
-        return response()->json(['data' => $invoice->load(self::WITH)]);
+        $invoice->load(self::WITH);
+
+        return response()->json(['data' => [
+            ...$invoice->toArray(),
+            'bank_account' => $invoice->issue_snapshot['bank'] ?? null,
+            'revisions' => $this->revisions($invoice),
+        ]]);
     }
 
     /**
-     * GET /api/v1/invoices/next-number — propose the next AST.INV sequence for
-     * the given year (query ?year=YYYY, defaults to the current year). The
-     * number stays editable in the UI; this is a convenience, not a lock.
+     * GET /invoices/{invoice}/pdf — open to every signed-in role, like reading the invoice: the page holds nothing a role is not
+     * allowed to see (no cost, no category). Each download is on the trail.
      */
-    public function nextNumber(Request $request): JsonResponse
+    public function pdf(Request $request, Invoice $invoice, InvoicePdf $pdf): Response
     {
-        $year = $request->integer('year') ?: (int) now()->format('Y');
+        $invoice->load(['jobOrder', 'lines']);
 
-        // Existing numbers look like NNNN/AST.INV/ROMAN/YYYY — pull the max
-        // leading counter across every invoice of this year (any type/status).
-        $max = Invoice::withTrashed()
-            ->where('invoice_number', 'like', '%/'.$year)
-            ->get('invoice_number')
-            ->map(fn (Invoice $i) => (int) (explode('/', $i->invoice_number)[0] ?? 0))
-            ->max() ?? 0;
+        Audit::record(Audit::EXPORT, 'invoice.pdf_downloaded', 'Downloaded an invoice PDF', $invoice, ['display_number' => $invoice->display_number, 'status' => $invoice->status], $request->user());
 
-        $roman = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][(int) now()->format('n')];
-        $seq = str_pad((string) ($max + 1), 4, '0', STR_PAD_LEFT);
-
-        return response()->json(['data' => ['number' => "{$seq}/AST.INV/{$roman}/{$year}", 'sequence' => $max + 1]]);
+        return $pdf->download($invoice);
     }
 
-    /**
-     * POST /api/v1/invoices — { jobOrderId, invoiceNumber, …, lines: [{description, amount}] }.
-     */
+    /** POST /invoices */
     public function store(Request $request): JsonResponse
     {
-        [$data, $lines] = $this->validatePayload($request);
+        $this->blankToNull($request, ['invoiceDate', 'notes']);
 
-        try {
-            $invoice = DB::transaction(function () use ($data, $lines, $request) {
-                $invoice = Invoice::create($data);
-                $invoice->created_by = $request->user()?->name;
-                $invoice->save();
+        $data = $request->validate([
+            'jobOrderId' => ['bail', 'required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
+            'type' => ['required', Rule::in(Invoice::TYPES)],
+            'invoiceDate' => self::DATE,
+            'notes' => ['nullable', 'string', 'max:5000', self::CLEAN_TEXT],
+            'currency' => ['prohibited'],
+            'invoiceNumber' => ['prohibited'],
+            'status' => ['prohibited'],
+            ...self::LINE_RULES,
+        ]);
 
-                $this->replaceLines($invoice, $lines);
-                $invoice->recalculateTotal();
-
-                return $invoice;
-            });
-        } catch (UniqueConstraintViolationException) {
-            // Lost a concurrent race for this number+type (the partial unique
-            // index caught it after validation passed) — report as a 422.
-            throw $this->duplicateNumber();
-        }
+        $invoice = $this->drafts->create(
+            JobOrder::findOrFail($data['jobOrderId']),
+            ['type' => $data['type'], 'invoice_date' => $data['invoiceDate'] ?? null, 'notes' => $data['notes'] ?? null],
+            $data['lines'],
+            $request->user()?->name,
+        );
 
         return response()->json(['data' => $invoice->load(self::WITH)], 201);
     }
 
-    /**
-     * PUT /api/v1/invoices/{invoice} — header + full line replacement.
-     */
+    /** PUT /invoices/{invoice} — partial: what is not sent stays, an explicit null clears, and `lines` replaces every line. */
     public function update(Request $request, Invoice $invoice): JsonResponse
     {
-        // Paid invoices are locked against silent edits; move them out of
-        // Paid first (deliberate two-step, mirrors the owner's paper flow).
-        if ($invoice->status === 'paid') {
-            return response()->json([
-                'message' => 'Paid invoices are locked. Set the status back before editing.',
-            ], 422);
-        }
+        $this->blankToNull($request, ['invoiceDate', 'notes']);
 
-        [$data, $lines] = $this->validatePayload($request, $invoice);
+        $linesSent = array_key_exists('lines', $request->all());
 
-        try {
-            DB::transaction(function () use ($invoice, $data, $lines, $request) {
-                $invoice->updated_by = $request->user()?->name;
-                $invoice->update($data);
+        $data = $request->validate([
+            'type' => ['sometimes', 'required', Rule::in(Invoice::TYPES)],
+            'invoiceDate' => ['sometimes', ...self::DATE],
+            'notes' => ['sometimes', 'nullable', 'string', 'max:5000', self::CLEAN_TEXT],
+            'jobOrderId' => ['prohibited'],
+            'currency' => ['prohibited'],
+            'invoiceNumber' => ['prohibited'],
+            'status' => ['prohibited'],
+            'revision' => ['prohibited'],
+            ...($linesSent ? self::LINE_RULES : []),
+        ]);
 
-                $this->replaceLines($invoice, $lines);
-                $invoice->recalculateTotal();
-            });
-        } catch (UniqueConstraintViolationException) {
-            throw $this->duplicateNumber();
-        }
+        $header = [];
 
-        return response()->json(['data' => $invoice->fresh(self::WITH)]);
-    }
-
-    /**
-     * POST /api/v1/invoices/{invoice}/status — { status: draft|sent|paid }.
-     * Moving OUT of paid is how Finance unlocks an invoice for correction.
-     */
-    public function setStatus(Request $request, Invoice $invoice): JsonResponse
-    {
-        $data = $request->validate(['status' => ['required', Rule::in(Invoice::STATUSES)]]);
-
-        // Drafts may be empty (the master draft starts that way); what goes to the
-        // client may not.
-        if ($data['status'] !== 'draft' && $invoice->lines()->doesntExist()) {
-            return response()->json([
-                'message' => 'An invoice without lines cannot be sent or marked paid.',
-            ], 422);
-        }
-
-        $invoice->updated_by = $request->user()?->name;
-        $invoice->status = $data['status'];
-
-        // Stamp lifecycle timestamps for the revenue report; keep the first
-        // sent_at, and clear paid_at when an invoice is unlocked from paid.
-        if ($data['status'] === 'sent' && $invoice->sent_at === null) {
-            $invoice->sent_at = now();
-        }
-        $invoice->paid_at = $data['status'] === 'paid' ? ($invoice->paid_at ?? now()) : null;
-
-        $invoice->save();
-
-        return response()->json(['data' => $invoice->fresh(self::WITH)]);
-    }
-
-    /**
-     * POST /api/v1/invoices/{invoice}/convert-to-final — clone a proforma into
-     * a draft final keeping the same AST.INV number (the partial unique index
-     * permits a proforma and its final to share one number).
-     */
-    public function convertToFinal(Request $request, Invoice $invoice): JsonResponse
-    {
-        if ($invoice->type !== 'proforma') {
-            return response()->json(['message' => 'Only a proforma invoice can be converted to final.'], 422);
-        }
-
-        if (Invoice::where('invoice_number', $invoice->invoice_number)->where('type', 'final')->exists()) {
-            return response()->json(['message' => 'A final invoice already exists for this number.'], 422);
-        }
-
-        $final = DB::transaction(function () use ($invoice, $request) {
-            $final = $invoice->replicate(['sent_at', 'paid_at']);
-            $final->type = 'final';
-            $final->status = 'draft';
-            $final->created_by = $request->user()?->name;
-            $final->updated_by = null;
-            $final->save();
-
-            // Copy every line whole: cost and category feed the profit report. Each
-            // attachment gets its own record pointing at the same stored file, which is
-            // only removed once no record references it any more.
-            foreach ($invoice->lines()->with('attachments')->get() as $line) {
-                $copy = $final->lines()->create(
-                    $line->only(['description', 'category_id', 'cost', 'amount', 'sort_order'])
-                );
-
-                foreach ($line->attachments as $attachment) {
-                    $copy->attachments()->create(
-                        $attachment->only(['file_path', 'file_name', 'mime_type', 'size'])
-                    );
-                }
+        foreach (['type' => 'type', 'invoiceDate' => 'invoice_date', 'notes' => 'notes'] as $key => $column) {
+            if (array_key_exists($key, $data)) {
+                $header[$column] = $data[$key];
             }
-            $final->recalculateTotal();
-
-            return $final;
-        });
-
-        return response()->json(['data' => $final->load(self::WITH)], 201);
-    }
-
-    public function destroy(Invoice $invoice): Response|JsonResponse
-    {
-        // A paid invoice records money received — deleting it would free its
-        // AST.INV number for reissue and break the audit trail.
-        if ($invoice->status === 'paid') {
-            return response()->json([
-                'message' => 'Paid invoices cannot be deleted. Set the status back first.',
-            ], 422);
         }
 
-        $invoice->delete();
+        $updated = $this->drafts->update($invoice, $header, $linesSent ? $data['lines'] : null, $request->user()?->name);
+
+        return response()->json(['data' => $updated->load(self::WITH)]);
+    }
+
+    /** DELETE /invoices/{invoice} — a draft only. A revision draft gives the previous version back. */
+    public function destroy(Request $request, Invoice $invoice): Response
+    {
+        $this->lifecycle->discardDraft($invoice, $request->user());
 
         return response()->noContent();
     }
 
-    private function replaceLines(Invoice $invoice, array $lines): void
+    /** POST /invoices/{invoice}/issue */
+    public function issue(Request $request, Invoice $invoice): JsonResponse
     {
-        $existingLineIds = $invoice->lines()->pluck('id')->toArray();
-        $newLineIds = [];
-
-        foreach ($lines as $i => $line) {
-            if (! empty($line['id'])) {
-                if (in_array($line['id'], $existingLineIds)) {
-                    $invoiceLine = InvoiceLine::find($line['id']);
-                    $invoiceLine->update([
-                        'description' => $line['description'],
-                        'category_id' => $line['category_id'] ?? null,
-                        'cost' => $line['cost'] ?? 0,
-                        'amount' => $line['amount'],
-                        'sort_order' => $i,
-                    ]);
-                    $newLineIds[] = $invoiceLine->id;
-                }
-            } else {
-                $invoiceLine = InvoiceLine::create([
-                    'invoice_id' => $invoice->id,
-                    'description' => $line['description'],
-                    'category_id' => $line['category_id'] ?? null,
-                    'cost' => $line['cost'] ?? 0,
-                    'amount' => $line['amount'],
-                    'sort_order' => $i,
-                ]);
-                $newLineIds[] = $invoiceLine->id;
-            }
-        }
-
-        $linesToDelete = array_diff($existingLineIds, $newLineIds);
-        if (! empty($linesToDelete)) {
-            $invoice->lines()->whereIn('id', $linesToDelete)->delete();
-        }
+        return response()->json(['data' => $this->lifecycle->issue($invoice, $request->user())->load(self::WITH)]);
     }
 
-    private function duplicateNumber(): ValidationException
+    /** POST /invoices/{invoice}/mark-paid — { paidAt? } */
+    public function markPaid(Request $request, Invoice $invoice): JsonResponse
     {
-        return ValidationException::withMessages([
-            'invoice_number' => ['This invoice number already exists for this type.'],
-        ]);
+        $this->blankToNull($request, ['paidAt']);
+
+        $data = $request->validate(['paidAt' => self::DATE]);
+
+        return response()->json(['data' => $this->lifecycle->markPaid($invoice, $data['paidAt'] ?? null, $request->user())->load(self::WITH)]);
+    }
+
+    /** POST /invoices/{invoice}/revise — { reason } */
+    public function revise(Request $request, Invoice $invoice): JsonResponse
+    {
+        if (is_string($request->input('reason'))) {
+            $request->merge(['reason' => trim($request->input('reason'))]);
+        }
+
+        $data = $request->validate(['reason' => ['required', 'string', 'max:500', self::CLEAN_TEXT]]);
+
+        return response()->json(['data' => $this->lifecycle->revise($invoice, $data['reason'], $request->user())->load(self::WITH)], 201);
     }
 
     /**
-     * @return array{0: array<string, mixed>, 1: array<int, array<string, mixed>>}
+     * @return list<array<string, mixed>> every version of this number, or just this row while it has none
      */
-    private function validatePayload(Request $request, ?Invoice $current = null): array
+    private function revisions(Invoice $invoice): array
     {
-        $blank = fn ($v) => ($v === '' ? null : $v);
+        $columns = ['id', 'invoice_number', 'revision', 'status', 'void_reason', 'voided_at', 'issued_at'];
 
-        // Defaults come from the current record on update so a header-only PUT
-        // can't silently reset type/currency (regression: they reset to
-        // proforma/USD). On create they fall back to the domain defaults.
-        $request->merge([
-            // `portCallId`: pre-B3 spelling, accepted for one release (see index()).
-            'job_order_id' => $request->input('jobOrderId', $request->input('portCallId')),
-            'client_id' => $blank($request->input('clientId')),
-            'invoice_number' => $request->input('invoiceNumber'),
-            'type' => $request->input('type', $current?->type ?? 'proforma'),
-            'currency' => $request->input('currency', $current?->currency ?? 'USD'),
-            'invoice_date' => $blank($request->input('invoiceDate')),
-            'billed_to' => $blank($request->input('billedTo')),
-            'notes' => $blank($request->input('notes')),
-        ]);
+        $rows = $invoice->invoice_number === null
+            ? collect([$invoice])
+            : Invoice::where('invoice_number', $invoice->invoice_number)->orderBy('revision')->get($columns);
 
-        $validated = $request->validate([
-            'job_order_id' => ['required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
-            'client_id' => ['nullable', 'uuid', 'exists:clients,id'],
-            'invoice_number' => [
-                'required', 'string', 'max:100',
-                // Unique per type (proforma → final may keep one number);
-                // backed by the invoices_number_type_unique partial index.
-                Rule::unique('invoices', 'invoice_number')
-                    ->where('type', $request->input('type'))
-                    ->whereNull('deleted_at')
-                    ->ignore($current?->id),
-            ],
-            'type' => [Rule::in(Invoice::TYPES)],
-            'currency' => [Rule::in(Invoice::CURRENCIES)],
-            'invoice_date' => ['nullable', 'date'],
-            'billed_to' => ['nullable', 'string', 'max:255'],
-            'notes' => ['nullable', 'string'],
-            // May be empty: a draft is saved header-first and PR requests fill it later.
-            // Sending an empty invoice is refused in setStatus() instead.
-            'lines' => ['present', 'array'],
-            'lines.*.id' => ['nullable', 'uuid'],
-            'lines.*.description' => ['required', 'string'],
-            'lines.*.category_id' => ['nullable', 'uuid', 'exists:invoice_line_categories,id'],
-            'lines.*.cost' => ['nullable', 'numeric'],
-            // Negative amounts are legitimate (discount/credit lines in the
-            // source AST invoices) — do not add min:0.
-            'lines.*.amount' => ['required', 'numeric'],
-        ]);
+        return $rows->map(fn (Invoice $row) => [
+            'id' => $row->id,
+            'display_number' => $row->display_number,
+            'revision' => $row->revision,
+            'status' => $row->status,
+            'void_reason' => $row->void_reason,
+            'voided_at' => $row->voided_at,
+            'issued_at' => $row->issued_at,
+        ])->all();
+    }
 
-        $lines = $validated['lines'];
-        unset($validated['lines']);
+    /** @param list<string> $keys */
+    private function blankToNull(Request $request, array $keys): void
+    {
+        $input = $request->all();
 
-        return [$validated, $lines];
+        foreach ($keys as $key) {
+            if (array_key_exists($key, $input) && $input[$key] === '') {
+                $request->merge([$key => null]);
+            }
+        }
     }
 }

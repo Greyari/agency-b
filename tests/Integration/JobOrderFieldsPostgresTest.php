@@ -52,6 +52,9 @@ final class JobOrderFieldsPostgresTest extends PostgresTestCase
 
     public function test_existing_rows_get_usd_and_the_pic_keys_are_indexed_and_cleared_when_the_user_goes(): void
     {
+        // This migration reads the invoices as they were before B6.
+        (require database_path('migrations/2026_11_03_120001_rebuild_invoice_tables.php'))->down();
+
         $migration = require database_path('migrations/'.self::MIGRATION);
         $migration->down();
 
@@ -94,6 +97,9 @@ final class JobOrderFieldsPostgresTest extends PostgresTestCase
 
     public function test_existing_job_orders_take_the_currency_of_their_billable_invoices(): void
     {
+        // This migration reads the invoices as they were before B6.
+        (require database_path('migrations/2026_11_03_120001_rebuild_invoice_tables.php'))->down();
+
         $migration = require database_path('migrations/'.self::MIGRATION);
         $migration->down();
 

@@ -119,11 +119,11 @@ class LookupPaginationTest extends TestCase
 
         $row = $this->getJson('/api/v1/job-orders?compact=1&perPage=10')->assertOk()->json('data.0');
         $this->assertArrayNotHasKey('follow_ups', $row);
-        $this->assertArrayNotHasKey('invoices', $row);
+        $this->assertArrayNotHasKey('billing_status', $row);
 
         $full = $this->getJson('/api/v1/job-orders?perPage=10')->assertOk()->json('data.0');
         $this->assertArrayHasKey('follow_ups', $full);
-        $this->assertArrayHasKey('invoices', $full);
+        $this->assertArrayHasKey('billing_status', $full);
     }
 
     public function test_job_orders_ids_resolve_a_selected_call_regardless_of_status(): void

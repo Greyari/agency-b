@@ -22,6 +22,8 @@ final class DocumentNumbers
 
     public const JOB_ORDER = 'job_order';
 
+    public const INVOICE = 'invoice';
+
     public function next(string $scope, int $year): int
     {
         $now = now()->toDateTimeString();

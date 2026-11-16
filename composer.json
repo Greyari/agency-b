@@ -9,6 +9,7 @@
         "php": "^8.3",
         "azure-oss/storage-blob-laravel": "^2.2",
         "barryvdh/laravel-dompdf": "^3.1",
+        "brick/math": "^1.0",
         "laravel/framework": "^13.8",
         "laravel/passport": "^13.7",
         "laravel/tinker": "^3.0",

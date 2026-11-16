@@ -27,6 +27,18 @@ return [
     'api_rate_limit_per_minute' => (int) env('API_RATE_LIMIT_PER_MINUTE', 60),
 
     /*
+    | Set once, for the B6 release: the invoice rebuild migration refuses to delete sent or paid invoices without it.
+    | Read through config because the entrypoint runs config:cache before migrate. See DEPLOYMENT.md, Rilis B6.
+    */
+    'invoice_rebuild_ack' => env('INVOICE_REBUILD_ACK'),
+
+    /*
+    | Most rows a PDF export of invoices may hold. The PDF is one line per invoice, built inside the request; past this the
+    | caller is told to narrow the filters or export Excel. A plain value, not an env setting: the test run lowers it.
+    */
+    'invoice_pdf_export_limit' => 500,
+
+    /*
     |--------------------------------------------------------------------------
     | Audit trail
     |--------------------------------------------------------------------------

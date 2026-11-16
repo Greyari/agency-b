@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Concerns\ChecksCostVisibility;
 use App\Concerns\ParsesLookupParams;
 use App\Http\Controllers\Controller;
 use App\Models\AgencyVessel;
@@ -10,11 +11,14 @@ use App\Models\FollowUp;
 use App\Models\Invoice;
 use App\Models\JobOrder;
 use App\Models\User;
+use App\Services\InvoiceBilling;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -25,18 +29,21 @@ use Illuminate\Validation\ValidationException;
  */
 class JobOrderController extends Controller
 {
+    use ChecksCostVisibility;
     use ParsesLookupParams;
 
+    public function __construct(private readonly InvoiceBilling $billing) {}
+
     /**
-     * `status` takes one status or a comma list (`ongoing,departed`). `compact=1` skips the follow-up and
-     * invoice relations the board needs, which a dropdown does not. `ids` returns exactly those calls,
+     * `status` takes one status or a comma list (`ongoing,departed`). `compact=1` skips the follow-ups, counts and
+     * billing status the board needs, which a dropdown does not. `ids` returns exactly those calls,
      * whatever their status, so a dropdown can label a saved value that is not on its current page.
      */
     public function index(Request $request): JsonResponse
     {
         $compact = $request->boolean('compact');
 
-        $query = JobOrder::query()->with($compact ? ['vessel:id,name,flag,grt'] : $this->boardRelations());
+        $query = $compact ? JobOrder::query()->with(['vessel:id,name,flag,grt']) : $this->boardQuery();
 
         if (($ids = $this->idList($request)) !== null) {
             $query->whereIn('id', $ids);
@@ -53,29 +60,63 @@ class JobOrderController extends Controller
         }
 
         // `id` as a tiebreaker: calls often share an ETA, and a page boundary must not repeat or skip a row.
-        return response()->json(
-            $query->orderByRaw('eta DESC NULLS LAST')->orderBy('id')
-                ->paginate($this->perPage($request, 25, $compact ? 100 : 200))
-        );
+        $page = $query->orderByRaw('eta DESC NULLS LAST')->orderBy('id')
+            ->paginate($this->perPage($request, 25, $compact ? 100 : 200));
+
+        if (! $compact) {
+            $this->withBillingStatus($page->getCollection());
+        }
+
+        return response()->json($page);
     }
 
     /**
      * What a board row carries. The list and the answer to a new follow-up use the same set, because the SPA puts
-     * either into the detail dialog: the PIC names and the currency lock (read from the invoices) must survive it.
+     * either into the detail dialog: the PIC names must survive it.
      *
-     * @return array<int|string, mixed>
+     * @return list<string>
      */
     private function boardRelations(): array
     {
-        return [
-            'vessel:id,name,flag,grt',
-            'marketingPic:id,name', 'opsPic:id,name',
-            'followUps',
-            // lines_count lets the board tell an untouched master draft from real work.
-            'invoices' => fn ($q) => $q
-                ->select(['id', 'job_order_id', 'invoice_number', 'type', 'currency', 'status', 'total'])
-                ->withCount('lines'),
-        ];
+        return ['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'];
+    }
+
+    /** A board row: the relations above plus the two counts the SPA reads to show the currency lock (`currencyLocked()`). */
+    private function boardQuery(): Builder
+    {
+        return JobOrder::query()->with($this->boardRelations())->withCount(['items', 'invoices']);
+    }
+
+    /**
+     * Sets `billing_status` for output, with one call however many rows there are.
+     *
+     * @param  JobOrder|Collection<int, JobOrder>  $rows
+     * @return JobOrder|Collection<int, JobOrder>
+     */
+    private function withBillingStatus(JobOrder|Collection $rows): JobOrder|Collection
+    {
+        $models = $rows instanceof JobOrder ? collect([$rows]) : $rows;
+        $statuses = $this->billing->statusesFor($models->pluck('id')->all());
+
+        $models->each(fn (JobOrder $row) => $row->setAttribute('billing_status', $statuses[$row->id]));
+
+        return $rows;
+    }
+
+    /** GET /api/v1/job-orders/{jobOrder} — one job order in the shape of a board row (the detail page). */
+    public function show(JobOrder $jobOrder): JsonResponse
+    {
+        return response()->json(['data' => $this->withBillingStatus($this->boardQuery()->findOrFail($jobOrder->id))]);
+    }
+
+    /**
+     * GET /api/v1/job-orders/{jobOrder}/billing-summary — what has been billed, invoiced and paid, per item and per category,
+     * and the invoices of the job order. One answer for the job order card and the invoice builder (InvoiceBilling::summary).
+     * Cost and profit are in it only for a role that holds `costs.view`.
+     */
+    public function billingSummary(Request $request, JobOrder $jobOrder): JsonResponse
+    {
+        return response()->json(['data' => $this->billing->summary($jobOrder, $this->canSeeCosts($request))]);
     }
 
     public function store(Request $request): JsonResponse
@@ -91,18 +132,19 @@ class JobOrderController extends Controller
             $request->input('grt') ?: null,
         );
 
-        // One transaction so a job order never exists without the draft PR requests land on.
+        // A transaction, so a failed insert gives its JO number back (see JobOrder::booted). A new job order has no
+        // invoice: what is done for it goes on its job sheet, and Finance invoices from that (B5 removed the automatic draft).
         $jobOrder = DB::transaction(function () use ($data, $vessel, $request) {
             $jobOrder = JobOrder::create([...$data, 'agency_vessel_id' => $vessel->id]);
             $jobOrder->created_by = $request->user()?->name;
             $jobOrder->save();
 
-            $jobOrder->openDraft($request->user()?->name);
-
             return $jobOrder;
         });
 
-        return response()->json(['data' => $jobOrder->load(['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name'])], 201);
+        return response()->json(['data' => $this->withBillingStatus(
+            $jobOrder->load(['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name'])->loadCount(['items', 'invoices'])
+        )], 201);
     }
 
     /**
@@ -132,23 +174,26 @@ class JobOrderController extends Controller
 
         $currencyChanges = array_key_exists('currency', $data) && $data['currency'] !== $jobOrder->currency;
 
-        if ($currencyChanges && $jobOrder->hasBillableInvoices()) {
-            throw ValidationException::withMessages([
-                'currency' => ['The currency is fixed once the job order has an invoice with lines, or a sent or paid invoice.'],
-            ]);
-        }
-
         DB::transaction(function () use ($request, $jobOrder, $data, $currencyChanges) {
+            if ($currencyChanges) {
+                // The row lock serialises this check with adding a job sheet item or a first invoice (JobOrderItemController::store
+                // and InvoiceDrafts::create take the same lock), so neither can land in the old currency after the change.
+                $locked = JobOrder::whereKey($jobOrder->id)->lockForUpdate()->firstOrFail();
+
+                if ($locked->currencyLocked()) {
+                    throw ValidationException::withMessages([
+                        'currency' => ['The currency is fixed once the job order has job sheet items or an invoice.'],
+                    ]);
+                }
+            }
+
             $jobOrder->updated_by = $request->user()?->name;
             $jobOrder->update($data);
-
-            // The untouched master draft follows; Finance would otherwise start it in the old currency.
-            if ($currencyChanges) {
-                $jobOrder->invoices()->where('status', 'draft')->doesntHave('lines')->update(['currency' => $data['currency']]);
-            }
         });
 
-        return response()->json(['data' => $jobOrder->fresh(['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'])]);
+        return response()->json(['data' => $this->withBillingStatus(
+            $jobOrder->fresh(['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'])->loadCount(['items', 'invoices'])
+        )]);
     }
 
     /**
@@ -182,28 +227,35 @@ class JobOrderController extends Controller
         $followUp->created_by = $request->user()?->name;
         $followUp->save();
 
-        return response()->json(['data' => $jobOrder->fresh($this->boardRelations())], 201);
+        return response()->json(['data' => $this->withBillingStatus($this->boardQuery()->findOrFail($jobOrder->id))], 201);
     }
 
     /**
-     * DELETE (Admin) — soft delete. Only a call whose invoices are all empty drafts (the
-     * untouched master draft) may go, and those drafts go with it; anything already
-     * invoiced, or sent or paid, keeps the call.
+     * DELETE (Admin) — soft delete, only for a call with no invoice at all (even an empty draft: delete it first; a void
+     * version is history) and no job sheet items. The row lock makes the check final: adding an item or an invoice takes
+     * the same lock.
      */
     public function destroy(JobOrder $jobOrder): Response|JsonResponse
     {
-        if ($jobOrder->hasBillableInvoices()) {
-            return response()->json([
-                'message' => 'This job order has invoices with lines, or sent or paid invoices; it cannot be deleted.',
-            ], 422);
-        }
+        return DB::transaction(function () use ($jobOrder) {
+            $locked = JobOrder::whereKey($jobOrder->id)->lockForUpdate()->firstOrFail();
 
-        DB::transaction(function () use ($jobOrder) {
-            $jobOrder->invoices()->get()->each->delete();
-            $jobOrder->delete();
+            if ($locked->invoices()->exists()) {
+                return response()->json([
+                    'message' => 'This job order has invoices; it cannot be deleted.',
+                ], 422);
+            }
+
+            if ($locked->items()->exists()) {
+                return response()->json([
+                    'message' => 'This job order has job sheet items; it cannot be deleted.',
+                ], 422);
+            }
+
+            $locked->delete();
+
+            return response()->noContent();
         });
-
-        return response()->noContent();
     }
 
     /**

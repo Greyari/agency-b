@@ -28,3 +28,6 @@ Homestead.json
 .env.production
 .phpactor.json
 auth.json
+
+# Isolated E2E database (agency-web-react/e2e/README.md). Never committed, never in an image.
+/storage/e2e.sqlite*

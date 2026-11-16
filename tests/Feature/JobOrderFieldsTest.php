@@ -4,7 +4,6 @@ namespace Tests\Feature;
 
 use App\Models\Client;
 use App\Models\Invoice;
-use App\Models\InvoiceLine;
 use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -40,14 +39,6 @@ final class JobOrderFieldsTest extends TestCase
         $this->assertSame('SGD', $this->create(['ownerId' => $client->id, 'ownerName' => $client->name])['currency']);
         $this->assertSame('USD', $this->create()['currency']);
         $this->assertSame('IDR', $this->create(['ownerId' => $client->id, 'currency' => 'IDR'])['currency']);
-    }
-
-    public function test_the_master_draft_opens_in_the_job_orders_currency(): void
-    {
-        $this->ops();
-        $id = $this->create(['currency' => 'SGD'])['id'];
-
-        $this->assertSame('SGD', Invoice::where('job_order_id', $id)->value('currency'));
     }
 
     public function test_two_pics_are_stored_and_returned_by_name_only(): void
@@ -101,22 +92,11 @@ final class JobOrderFieldsTest extends TestCase
         $this->assertDatabaseHas('job_orders', ['id' => $id, 'pic_internal' => 'VINA', 'location' => 'Nongsa']);
     }
 
-    public function test_the_currency_follows_while_only_the_empty_master_draft_exists(): void
+    public function test_the_currency_is_fixed_once_there_is_an_invoice(): void
     {
         $this->ops();
         $id = $this->create(['currency' => 'USD'])['id'];
-
-        $this->putJson("/api/v1/job-orders/{$id}", ['currency' => 'SGD'])->assertOk()->assertJsonPath('data.currency', 'SGD');
-
-        $this->assertSame('SGD', Invoice::where('job_order_id', $id)->value('currency'));
-    }
-
-    public function test_the_currency_is_fixed_once_an_invoice_has_lines(): void
-    {
-        $this->ops();
-        $id = $this->create(['currency' => 'USD'])['id'];
-        $draft = Invoice::where('job_order_id', $id)->firstOrFail();
-        InvoiceLine::create(['invoice_id' => $draft->id, 'description' => 'Agency fee', 'amount' => 100]);
+        Invoice::create(['job_order_id' => $id, 'type' => 'pre_departure', 'status' => 'draft', 'currency' => 'USD']);
 
         $this->putJson("/api/v1/job-orders/{$id}", ['currency' => 'SGD'])
             ->assertUnprocessable()->assertJsonValidationErrors(['currency']);
@@ -176,13 +156,14 @@ final class JobOrderFieldsTest extends TestCase
 
     /**
      * The SPA puts the answer to a new follow-up into the detail dialog, which shows the PIC names and decides the
-     * currency lock from the invoices: the answer carries what a board row carries.
+     * currency lock from the counts: the answer carries what a board row carries.
      */
     public function test_a_new_follow_up_answers_with_the_job_order_as_the_board_lists_it(): void
     {
         $this->ops();
         $pic = User::factory()->create(['name' => 'Fitri Ops']);
         $id = $this->create(['opsPicId' => $pic->id])['id'];
+        Invoice::create(['job_order_id' => $id, 'type' => 'pre_departure', 'status' => 'draft', 'currency' => 'USD']);
 
         $data = $this->postJson("/api/v1/job-orders/{$id}/follow-ups", ['date' => '2026-10-29', 'note' => 'Called the agent'])
             ->assertCreated()->json('data');
@@ -190,7 +171,9 @@ final class JobOrderFieldsTest extends TestCase
 
         $this->assertSame(['id' => $pic->id, 'name' => 'Fitri Ops'], $data['ops_pic']);
         $this->assertSame('Called the agent', $data['follow_ups'][0]['note']);
-        $this->assertSame(0, $data['invoices'][0]['lines_count']); // the untouched master draft
+        $this->assertSame('not_billed', $data['billing_status']);
+        $this->assertSame(1, $data['invoices_count']);
+        $this->assertArrayNotHasKey('invoices', $data);
         $this->assertEqualsCanonicalizing(array_keys($row), array_keys($data));
     }
 

@@ -5,11 +5,15 @@ namespace Tests\Feature;
 use App\Models\AgencyVessel;
 use App\Models\AuditExport;
 use App\Models\AuthSession;
+use App\Models\BankAccount;
 use App\Models\Client;
-use App\Models\InvoiceLine;
-use App\Models\InvoiceLineAttachment;
+use App\Models\Invoice;
 use App\Models\InvoiceLineCategory;
 use App\Models\JobOrder;
+use App\Models\JobOrderItem;
+use App\Models\JobOrderItemAttachment;
+use App\Models\ServiceItem;
+use App\Models\ServiceItemPrice;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Route;
@@ -52,39 +56,48 @@ class RoleAccessMatrixTest extends TestCase
 
         ['GET', 'job-orders', self::ALL],
         ['GET', 'job-orders/pic-options', self::OPS],
+        ['GET', 'job-orders/{jobOrder}', self::ALL],
         ['POST', 'job-orders', self::OPS],
         ['PUT', 'job-orders/{jobOrder}', self::OPS],
         ['POST', 'job-orders/{jobOrder}/status', self::OPS],
         ['POST', 'job-orders/{jobOrder}/follow-ups', self::OPS],
-        ['POST', 'job-orders/{jobOrder}/requests', ['Admin', 'Ops', 'PR']],
+        ['GET', 'job-orders/{jobOrder}/billing-summary', self::ALL],
         ['DELETE', 'job-orders/{jobOrder}', self::ADMIN],
-        // Old URLs, one release only (B3); removed in B4 together with the route registration.
-        ['GET', 'port-calls', self::ALL],
-        ['POST', 'port-calls', self::OPS],
-        ['PUT', 'port-calls/{jobOrder}', self::OPS],
-        ['POST', 'port-calls/{jobOrder}/status', self::OPS],
-        ['POST', 'port-calls/{jobOrder}/follow-ups', self::OPS],
-        ['POST', 'port-calls/{jobOrder}/requests', ['Admin', 'Ops', 'PR']],
-        ['DELETE', 'port-calls/{jobOrder}', self::ADMIN],
 
-        ['GET', 'invoices/next-number', self::ALL],
+        // Job sheet (B5). Everyone reads it. Adding and removing items is jobitems.create (Ops, PR). The item PUT is open
+        // to every role that holds either field group (all four do, by default); which KEYS a role may send is the
+        // controller's rule (JobSheetAccessTest), not the route's.
+        ['GET', 'job-orders/{jobOrder}/items', self::ALL],
+        ['POST', 'job-orders/{jobOrder}/items', ['Admin', 'Ops', 'PR']],
+        ['PUT', 'job-order-items/{jobOrderItem}', self::ALL],
+        ['DELETE', 'job-order-items/{jobOrderItem}', ['Admin', 'Ops', 'PR']],
+        ['POST', 'job-order-items/{jobOrderItem}/attachments', self::ALL],
+        // The fixture's receipt has no uploader, so only costs.view (Admin, Finance) opens it: the controller's rule (D12).
+        ['GET', 'job-order-item-attachments/{itemAttachment}/download', self::FINANCE],
+        ['DELETE', 'job-order-item-attachments/{itemAttachment}', self::ALL],
+
         ['GET', 'invoices/export', self::ALL],
         ['GET', 'invoices', self::ALL],
         ['GET', 'invoices/{invoice}', self::ALL],
         ['GET', 'invoices/{invoice}/activities', self::ALL],
+        ['GET', 'invoices/{invoice}/pdf', self::ALL],
         ['POST', 'invoices', self::FINANCE],
         ['PUT', 'invoices/{invoice}', self::FINANCE],
-        ['POST', 'invoices/{invoice}/status', self::FINANCE],
-        ['POST', 'invoices/{invoice}/convert-to-final', self::FINANCE],
         ['DELETE', 'invoices/{invoice}', self::ADMIN],
-        ['PUT', 'invoice-lines/{invoiceLine}', self::FINANCE],
+        ['POST', 'invoices/{invoice}/issue', self::FINANCE],
+        ['POST', 'invoices/{invoice}/mark-paid', self::FINANCE],
+        ['POST', 'invoices/{invoice}/revise', self::FINANCE],
 
         ['GET', 'reports/revenue', self::FINANCE],
         ['GET', 'reports/profit', self::FINANCE],
 
-        ['POST', 'invoice-lines/{invoiceLine}/attachments', self::ALL],
-        ['GET', 'invoice-line-attachments/{attachment}/download', self::ALL],
-        ['DELETE', 'invoice-line-attachments/{attachment}', self::ALL],
+        // Bank accounts and the company profile are printed on every invoice, so every role reads them; writing is settings.billing.
+        ['GET', 'bank-accounts', self::ALL],
+        ['POST', 'bank-accounts', self::ADMIN],
+        ['PUT', 'bank-accounts/{bankAccount}', self::ADMIN],
+        ['DELETE', 'bank-accounts/{bankAccount}', self::ADMIN],
+        ['GET', 'settings/company-profile', self::ALL],
+        ['PUT', 'settings/company-profile', self::ADMIN],
 
         ['GET', 'vessels', self::ALL],
         ['POST', 'vessels', self::OPS],
@@ -95,6 +108,17 @@ class RoleAccessMatrixTest extends TestCase
         ['POST', 'invoice-line-categories', self::ADMIN],
         ['PUT', 'invoice-line-categories/{category}', self::ADMIN],
         ['DELETE', 'invoice-line-categories/{category}', self::ADMIN],
+
+        // Service catalog (B4): everyone reads it, Finance (catalog.manage) writes it.
+        ['GET', 'service-items', self::ALL],
+        ['POST', 'service-items', self::FINANCE],
+        ['PUT', 'service-items/{item}', self::FINANCE],
+        ['DELETE', 'service-items/{item}', self::FINANCE],
+        ['GET', 'service-items/{item}/prices', self::ALL],
+        ['POST', 'service-items/{item}/prices', self::FINANCE],
+        ['GET', 'service-items/{item}/price-quote', self::ALL],
+        ['PUT', 'service-item-prices/{price}', self::FINANCE],
+        ['DELETE', 'service-item-prices/{price}', self::FINANCE],
 
         ['GET', 'audit/logs', self::ADMIN],
         ['GET', 'audit/events', self::ADMIN],
@@ -129,7 +153,7 @@ class RoleAccessMatrixTest extends TestCase
     ];
 
     /** Routes that are meant to be reachable without a token. */
-    private const PUBLIC = ['health', 'auth/login', 'auth/refresh', 'invoice-line-attachments/{attachment}/file'];
+    private const PUBLIC = ['health', 'auth/login', 'auth/refresh', 'job-order-item-attachments/{itemAttachment}/file'];
 
     /** @return array<string, array{0: string, 1: string, 2: list<string>}> */
     public static function rules(): array
@@ -211,10 +235,16 @@ class RoleAccessMatrixTest extends TestCase
         $client = Client::create(['name' => 'Fx Client '.Str::random(8)]);
         $vessel = AgencyVessel::create(['name' => 'Fx Vessel '.Str::random(8)]);
         $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing']);
-        $invoice = $call->invoices()->create(['invoice_number' => 'T-'.Str::random(8), 'type' => 'proforma', 'status' => 'draft', 'currency' => 'USD', 'total' => 0]);
-        $line = InvoiceLine::create(['invoice_id' => $invoice->id, 'description' => 'Fx line', 'amount' => 1]);
-        $attachment = InvoiceLineAttachment::create(['invoice_line_id' => $line->id, 'file_path' => 'fx/none.pdf', 'file_name' => 'none.pdf']);
+        $invoice = Invoice::create(['job_order_id' => $call->id, 'type' => 'pre_departure', 'status' => 'draft', 'currency' => 'USD']);
         $category = InvoiceLineCategory::create(['name' => 'Fx Category '.Str::random(6)]);
+        $item = ServiceItem::create(['category_id' => $category->id, 'code' => 'FX-'.Str::upper(Str::random(6)), 'name' => 'Fx Item', 'pricing_type' => 'fixed_unit']);
+        $price = ServiceItemPrice::create(['service_item_id' => $item->id, 'currency' => 'USD', 'unit_price' => 10, 'valid_from' => '2026-01-01']);
+        $jobOrderItem = JobOrderItem::create([
+            'job_order_id' => $call->id, 'category_id' => $category->id, 'description' => 'Fx job sheet item', 'source' => 'by_request',
+            'service_date' => '2026-03-10', 'qty' => 1, 'price_source' => 'manual',
+        ]);
+        $itemAttachment = JobOrderItemAttachment::create(['job_order_item_id' => $jobOrderItem->id, 'file_path' => 'fx/none.pdf', 'file_name' => 'none.pdf']);
+        $bankAccount = BankAccount::create(['currency' => 'USD', 'bank_name' => 'Fx Bank', 'account_name' => 'Fx', 'account_number' => Str::random(8)]);
         $subject = User::factory()->create(['role' => 'Ops']);
         $session = AuthSession::create(['user_id' => $subject->id, 'access_token_id' => Str::random(40), 'last_active_at' => now()]);
         $export = AuditExport::create(['user_id' => $subject->id, 'format' => 'csv', 'scope' => 'activity', 'status' => 'queued']);
@@ -224,9 +254,12 @@ class RoleAccessMatrixTest extends TestCase
             '{vessel}' => $vessel->id,
             '{jobOrder}' => $call->id,
             '{invoice}' => $invoice->id,
-            '{invoiceLine}' => $line->id,
-            '{attachment}' => $attachment->id,
             '{category}' => $category->id,
+            '{item}' => $item->id,
+            '{price}' => $price->id,
+            '{jobOrderItem}' => $jobOrderItem->id,
+            '{itemAttachment}' => $itemAttachment->id,
+            '{bankAccount}' => $bankAccount->id,
             '{user}' => (string) $subject->id,
             '{session}' => $session->id,
             '{export}' => $export->id,

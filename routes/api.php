@@ -3,25 +3,27 @@
 use App\Http\Controllers\Api\AgencyVesselController;
 use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\BankAccountController;
 use App\Http\Controllers\Api\ClientController;
+use App\Http\Controllers\Api\CompanyProfileController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\ExecutiveDashboardController;
 use App\Http\Controllers\Api\ExportController;
 use App\Http\Controllers\Api\HealthController;
 use App\Http\Controllers\Api\InvoiceActivityController;
 use App\Http\Controllers\Api\InvoiceController;
-use App\Http\Controllers\Api\InvoiceLineAttachmentController;
-use App\Http\Controllers\Api\InvoiceLineController;
+use App\Http\Controllers\Api\InvoiceLineCategoryController;
 use App\Http\Controllers\Api\JobOrderController;
+use App\Http\Controllers\Api\JobOrderItemAttachmentController;
+use App\Http\Controllers\Api\JobOrderItemController;
 use App\Http\Controllers\Api\PermissionController;
 use App\Http\Controllers\Api\ReportController;
+use App\Http\Controllers\Api\ServiceItemController;
+use App\Http\Controllers\Api\ServiceItemPriceController;
 use App\Http\Controllers\Api\SessionController;
 use App\Http\Controllers\Api\UserBatchController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\UserImportController;
-use App\Models\InvoiceLine;
-use App\Models\InvoiceLineCategory;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -41,12 +43,13 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
     // answered. Public on purpose — see HealthController.
     Route::get('health', HealthController::class)->middleware('throttle:60,1');
 
-    // Attachment bytes when they sit on the local disk. No bearer token: the browser opens
-    // this in a new tab, so the 5-minute signature issued by the authenticated download
-    // endpoint is the credential. Relative, because the URL is built against the SPA origin.
-    Route::get('invoice-line-attachments/{attachment}/file', [InvoiceLineAttachmentController::class, 'file'])
+    // A job-sheet item's receipt. No bearer token: the browser opens this in a new tab, so the 5-minute
+    // signature issued by the authenticated download endpoint is the credential. Relative, because the
+    // URL is built against the SPA origin.
+    Route::get('job-order-item-attachments/{itemAttachment}/file', [JobOrderItemAttachmentController::class, 'file'])
+        ->whereUuid('itemAttachment')
         ->middleware('signed:relative')
-        ->name('attachments.file');
+        ->name('job-item-attachments.file');
 
     Route::prefix('auth')->group(function () {
         Route::post('login', [AuthController::class, 'login'])->middleware('throttle:20,1');
@@ -77,48 +80,61 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::delete('clients/{client}', [ClientController::class, 'destroy'])->middleware('can_do:clients.delete');
 
         /* ── Job orders ───────────────────────────────────────────────────── */
-        // Registered twice: under job-orders, and under the old port-calls URLs for ONE release (B3) so a
-        // browser tab still running the previous SPA bundle keeps working while the API deploys. Remove the
-        // port-calls registration in B4. Both use {jobOrder}: implicit binding matches by parameter name.
-        $jobOrderRoutes = function (): void {
-            Route::get('/', [JobOrderController::class, 'index']);
-            Route::post('/', [JobOrderController::class, 'store'])->middleware('can_do:joborders.manage');
-            Route::put('{jobOrder}', [JobOrderController::class, 'update'])->middleware('can_do:joborders.manage');
-            Route::post('{jobOrder}/status', [JobOrderController::class, 'setStatus'])->middleware('can_do:joborders.manage');
-            Route::post('{jobOrder}/follow-ups', [JobOrderController::class, 'addFollowUp'])->middleware('can_do:joborders.manage');
-            // PR (and Ops, who also raise them) writes requests onto the job order's draft.
-            Route::post('{jobOrder}/requests', [InvoiceLineController::class, 'storeRequest'])->middleware('can_do:requests.create');
-            Route::delete('{jobOrder}', [JobOrderController::class, 'destroy'])->middleware('can_do:joborders.delete');
-        };
-        // Users a job order can name as PIC. Only under job-orders: the old bundle never asks for it.
+        // Users a job order can name as PIC. Registered before {jobOrder} so the path is not read as an id.
         Route::get('job-orders/pic-options', [JobOrderController::class, 'picOptions'])->middleware('can_do:joborders.manage');
-        Route::prefix('job-orders')->group($jobOrderRoutes);
-        Route::prefix('port-calls')->group($jobOrderRoutes);
+        Route::prefix('job-orders')->group(function () {
+            Route::get('/', [JobOrderController::class, 'index']);
+            // whereUuid on every route of the group: a malformed id is a 404, where PostgreSQL would fail the binding query
+            // with 22P02 (a 500) and a constraint on some of the methods only would answer the others with a 405.
+            Route::get('{jobOrder}', [JobOrderController::class, 'show'])->whereUuid('jobOrder');
+            Route::get('{jobOrder}/billing-summary', [JobOrderController::class, 'billingSummary'])->whereUuid('jobOrder');
+            Route::post('/', [JobOrderController::class, 'store'])->middleware('can_do:joborders.manage');
+            Route::put('{jobOrder}', [JobOrderController::class, 'update'])->whereUuid('jobOrder')->middleware('can_do:joborders.manage');
+            Route::post('{jobOrder}/status', [JobOrderController::class, 'setStatus'])->whereUuid('jobOrder')->middleware('can_do:joborders.manage');
+            Route::post('{jobOrder}/follow-ups', [JobOrderController::class, 'addFollowUp'])->whereUuid('jobOrder')->middleware('can_do:joborders.manage');
+            Route::delete('{jobOrder}', [JobOrderController::class, 'destroy'])->whereUuid('jobOrder')->middleware('can_do:joborders.delete');
+
+            /* ── Job sheet (B5) ───────────────────────────────────────────── */
+            // Everyone reads it. Adding needs jobitems.create; the item PUT (below) is open to anyone who holds either field
+            // group and the controller decides, key by key, which of them a caller may send (JobOrderItemController::assertGroups).
+            Route::get('{jobOrder}/items', [JobOrderItemController::class, 'index'])->whereUuid('jobOrder');
+            Route::post('{jobOrder}/items', [JobOrderItemController::class, 'store'])->whereUuid('jobOrder')->middleware('can_do:jobitems.create');
+        });
+
+        Route::put('job-order-items/{jobOrderItem}', [JobOrderItemController::class, 'update'])->whereUuid('jobOrderItem');
+        Route::delete('job-order-items/{jobOrderItem}', [JobOrderItemController::class, 'destroy'])->whereUuid('jobOrderItem')->middleware('can_do:jobitems.create');
+
+        // Receipts behind a cost: every team attaches them, but opening one is for costs.view or the uploader (the controller).
+        Route::post('job-order-items/{jobOrderItem}/attachments', [JobOrderItemAttachmentController::class, 'store'])->whereUuid('jobOrderItem')->middleware('can_do:attachments.manage');
+        Route::get('job-order-item-attachments/{itemAttachment}/download', [JobOrderItemAttachmentController::class, 'downloadUrl'])->whereUuid('itemAttachment');
+        Route::delete('job-order-item-attachments/{itemAttachment}', [JobOrderItemAttachmentController::class, 'destroy'])->whereUuid('itemAttachment')->middleware('can_do:attachments.manage');
 
         /* ── Invoices ─────────────────────────────────────────────────────── */
-        Route::get('invoices/next-number', [InvoiceController::class, 'nextNumber']);
+        // whereUuid: a malformed id is a 404; on PostgreSQL the binding query would fail with 22P02 (a 500).
         Route::get('invoices/export', [ExportController::class, 'export']);
         Route::get('invoices', [InvoiceController::class, 'index']);
-        Route::get('invoices/{invoice}', [InvoiceController::class, 'show']);
-        Route::get('invoices/{invoice}/activities', [InvoiceActivityController::class, 'index']);
         Route::post('invoices', [InvoiceController::class, 'store'])->middleware('can_do:invoices.manage');
-        Route::put('invoices/{invoice}', [InvoiceController::class, 'update'])->middleware('can_do:invoices.manage');
-        Route::post('invoices/{invoice}/status', [InvoiceController::class, 'setStatus'])->middleware('can_do:invoices.manage');
-        Route::post('invoices/{invoice}/convert-to-final', [InvoiceController::class, 'convertToFinal'])->middleware('can_do:invoices.manage');
-        Route::delete('invoices/{invoice}', [InvoiceController::class, 'destroy'])->middleware('can_do:invoices.delete');
+        Route::get('invoices/{invoice}', [InvoiceController::class, 'show'])->whereUuid('invoice');
+        Route::put('invoices/{invoice}', [InvoiceController::class, 'update'])->whereUuid('invoice')->middleware('can_do:invoices.manage');
+        Route::delete('invoices/{invoice}', [InvoiceController::class, 'destroy'])->whereUuid('invoice')->middleware('can_do:invoices.delete');
+        Route::get('invoices/{invoice}/activities', [InvoiceActivityController::class, 'index'])->whereUuid('invoice');
+        Route::get('invoices/{invoice}/pdf', [InvoiceController::class, 'pdf'])->whereUuid('invoice');
+        Route::post('invoices/{invoice}/issue', [InvoiceController::class, 'issue'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
+        Route::post('invoices/{invoice}/mark-paid', [InvoiceController::class, 'markPaid'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
+        Route::post('invoices/{invoice}/revise', [InvoiceController::class, 'revise'])->whereUuid('invoice')->middleware('can_do:invoices.revise');
+
+        /* ── Billing settings ─────────────────────────────────────────────── */
+        // Printed on every invoice, so every role reads them (Finance sees which account an issue will use); writing is settings.billing.
+        Route::get('bank-accounts', [BankAccountController::class, 'index']);
+        Route::post('bank-accounts', [BankAccountController::class, 'store'])->middleware('can_do:settings.billing');
+        Route::put('bank-accounts/{bankAccount}', [BankAccountController::class, 'update'])->whereUuid('bankAccount')->middleware('can_do:settings.billing');
+        Route::delete('bank-accounts/{bankAccount}', [BankAccountController::class, 'destroy'])->whereUuid('bankAccount')->middleware('can_do:settings.billing');
+        Route::get('settings/company-profile', [CompanyProfileController::class, 'show']);
+        Route::put('settings/company-profile', [CompanyProfileController::class, 'update'])->middleware('can_do:settings.billing');
 
         /* ── Revenue & Profit report ──────────────────────────────────────── */
         Route::get('reports/revenue', [ReportController::class, 'revenue'])->middleware('can_do:reports.view');
         Route::get('reports/profit', [ReportController::class, 'profit'])->middleware('can_do:reports.view');
-
-        /* ── PR Requests / Invoice Lines ──────────────────────────────────── */
-        // Finance moves or updates lines
-        Route::put('invoice-lines/{invoiceLine}', [InvoiceLineController::class, 'update'])->middleware('can_do:invoices.manage');
-
-        // Attachments for invoice lines: every team attaches receipts; reading stays open.
-        Route::post('invoice-lines/{invoiceLine}/attachments', [InvoiceLineAttachmentController::class, 'store'])->middleware('can_do:attachments.manage');
-        Route::get('invoice-line-attachments/{attachment}/download', [InvoiceLineAttachmentController::class, 'downloadUrl']);
-        Route::delete('invoice-line-attachments/{attachment}', [InvoiceLineAttachmentController::class, 'destroy'])->middleware('can_do:attachments.manage');
 
         /* ── Local vessel registry ────────────────────────────────────────── */
         Route::get('vessels', [AgencyVesselController::class, 'index']);
@@ -127,36 +143,24 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::delete('vessels/{id}', [AgencyVesselController::class, 'destroy'])->middleware('can_do:vessels.manage');
 
         /* ── Categories ───────────────────────────────────────────────────── */
-        Route::get('invoice-line-categories', function () {
-            return response()->json(['data' => InvoiceLineCategory::orderBy('name')->get()]);
-        });
-        Route::post('invoice-line-categories', function (Request $request) {
-            $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name']);
+        Route::get('invoice-line-categories', [InvoiceLineCategoryController::class, 'index']);
+        Route::post('invoice-line-categories', [InvoiceLineCategoryController::class, 'store'])->middleware('can_do:categories.manage');
+        // whereUuid: a malformed id is a 404; on PostgreSQL the lookup would fail with 22P02 (a 500).
+        Route::put('invoice-line-categories/{id}', [InvoiceLineCategoryController::class, 'update'])->whereUuid('id')->middleware('can_do:categories.manage');
+        Route::delete('invoice-line-categories/{id}', [InvoiceLineCategoryController::class, 'destroy'])->whereUuid('id')->middleware('can_do:categories.manage');
 
-            return response()->json(['data' => InvoiceLineCategory::create($data)], 201);
-        })->middleware('can_do:categories.manage');
-        Route::put('invoice-line-categories/{id}', function (Request $request, $id) {
-            $cat = InvoiceLineCategory::findOrFail($id);
-            $data = $request->validate(['name' => 'required|string|unique:invoice_line_categories,name,'.$id]);
-            $cat->update($data);
-
-            return response()->json(['data' => $cat]);
-        })->middleware('can_do:categories.manage');
-        Route::delete('invoice-line-categories/{id}', function ($id) {
-            $category = InvoiceLineCategory::findOrFail($id);
-
-            // A hard delete: the FK would silently null the category on every line that
-            // uses it (deleted lines included), so a category in use is refused instead.
-            if (InvoiceLine::withTrashed()->where('category_id', $category->id)->exists()) {
-                return response()->json([
-                    'message' => 'This category is used by invoice lines; it cannot be deleted.',
-                ], 422);
-            }
-
-            $category->delete();
-
-            return response()->noContent();
-        })->middleware('can_do:categories.manage');
+        /* ── Service catalog (B4) ─────────────────────────────────────────── */
+        // Everyone signed in reads it; writing needs catalog.manage. The uuid constraint makes a malformed id a 404:
+        // on PostgreSQL the binding query would otherwise fail with 22P02 (a 500).
+        Route::get('service-items', [ServiceItemController::class, 'index']);
+        Route::post('service-items', [ServiceItemController::class, 'store'])->middleware('can_do:catalog.manage');
+        Route::put('service-items/{item}', [ServiceItemController::class, 'update'])->whereUuid('item')->middleware('can_do:catalog.manage');
+        Route::delete('service-items/{item}', [ServiceItemController::class, 'destroy'])->whereUuid('item')->middleware('can_do:catalog.manage');
+        Route::get('service-items/{item}/prices', [ServiceItemPriceController::class, 'index'])->whereUuid('item');
+        Route::post('service-items/{item}/prices', [ServiceItemPriceController::class, 'store'])->whereUuid('item')->middleware('can_do:catalog.manage');
+        Route::get('service-items/{item}/price-quote', [ServiceItemController::class, 'priceQuote'])->whereUuid('item');
+        Route::put('service-item-prices/{price}', [ServiceItemPriceController::class, 'update'])->whereUuid('price')->middleware('can_do:catalog.manage');
+        Route::delete('service-item-prices/{price}', [ServiceItemPriceController::class, 'destroy'])->whereUuid('price')->middleware('can_do:catalog.manage');
 
         /* ── Audit trail (read-only: no route updates or deletes a row) ───── */
         Route::middleware('can_do:audit.view')->prefix('audit')->group(function () {

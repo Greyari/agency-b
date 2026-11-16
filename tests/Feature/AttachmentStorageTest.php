@@ -3,9 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
-use App\Models\InvoiceLine;
-use App\Models\InvoiceLineAttachment;
+use App\Models\InvoiceLineCategory;
 use App\Models\JobOrder;
+use App\Models\JobOrderItem;
+use App\Models\JobOrderItemAttachment;
 use App\Models\User;
 use App\Support\AttachmentStorage;
 use AzureOss\Storage\BlobLaravel\AzureStorageBlobAdapter;
@@ -25,7 +26,7 @@ class AttachmentStorageTest extends TestCase
 {
     use RefreshDatabase;
 
-    private InvoiceLine $line;
+    private JobOrderItem $item;
 
     protected function setUp(): void
     {
@@ -37,7 +38,10 @@ class AttachmentStorageTest extends TestCase
 
         $vessel = AgencyVessel::create(['name' => 'MACDOW 5']);
         $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => 'MACDOW 5', 'status' => 'ongoing']);
-        $this->line = $call->openDraft(null)->lines()->create(['description' => 'Towing', 'amount' => 46695000]);
+        $this->item = JobOrderItem::create([
+            'job_order_id' => $call->id, 'category_id' => InvoiceLineCategory::firstOrCreate(['name' => 'Storage category'])->id, 'description' => 'Towing',
+            'source' => 'by_request', 'service_date' => '2026-03-10', 'qty' => 1, 'price_source' => 'manual',
+        ]);
     }
 
     private function configureAzure(): void
@@ -114,13 +118,13 @@ class AttachmentStorageTest extends TestCase
         $this->assertInstanceOf(AzureStorageBlobAdapter::class, AttachmentStorage::disk());
     }
 
-    private function upload(): InvoiceLineAttachment
+    private function upload(): JobOrderItemAttachment
     {
-        $id = $this->postJson("/api/v1/invoice-lines/{$this->line->id}/attachments", [
+        $id = $this->postJson("/api/v1/job-order-items/{$this->item->id}/attachments", [
             'file' => UploadedFile::fake()->create('receipt.pdf', 10, 'application/pdf'),
         ])->assertCreated()->json('data.id');
 
-        return InvoiceLineAttachment::findOrFail($id);
+        return JobOrderItemAttachment::findOrFail($id);
     }
 
     public function test_attachments_go_to_azure_when_it_is_selected_and_configured(): void
@@ -141,9 +145,9 @@ class AttachmentStorageTest extends TestCase
         $this->configureAzure();
         $attachment = $this->upload();
 
-        $url = $this->getJson("/api/v1/invoice-line-attachments/{$attachment->id}/download")->assertOk()->json('url');
+        $url = $this->getJson("/api/v1/job-order-item-attachments/{$attachment->id}/download")->assertOk()->json('url');
 
-        $this->assertStringStartsWith('/api/v1/invoice-line-attachments/', $url);
+        $this->assertStringStartsWith('/api/v1/job-order-item-attachments/', $url);
         $this->assertStringContainsString('signature=', $url);
         $this->assertStringNotContainsString('blob.core.windows.net', $url);
 
@@ -192,9 +196,9 @@ class AttachmentStorageTest extends TestCase
         config(['filesystems.attachments' => 'local']);
         $attachment = $this->upload();
 
-        $url = $this->getJson("/api/v1/invoice-line-attachments/{$attachment->id}/download")->assertOk()->json('url');
+        $url = $this->getJson("/api/v1/job-order-item-attachments/{$attachment->id}/download")->assertOk()->json('url');
 
-        $this->assertStringStartsWith('/api/v1/invoice-line-attachments/', $url);
+        $this->assertStringStartsWith('/api/v1/job-order-item-attachments/', $url);
         $this->assertStringContainsString('signature=', $url);
 
         $this->get($url)->assertOk();
@@ -205,7 +209,7 @@ class AttachmentStorageTest extends TestCase
         config(['filesystems.attachments' => 'local']);
         $attachment = $this->upload();
 
-        $url = $this->getJson("/api/v1/invoice-line-attachments/{$attachment->id}/download")->json('url');
+        $url = $this->getJson("/api/v1/job-order-item-attachments/{$attachment->id}/download")->json('url');
 
         $this->get(preg_replace('/signature=\w+/', 'signature=forged', $url))->assertForbidden();
     }
@@ -216,7 +220,7 @@ class AttachmentStorageTest extends TestCase
         $attachment = $this->upload();
         Storage::disk('local')->assertExists($attachment->file_path);
 
-        $this->deleteJson("/api/v1/invoice-line-attachments/{$attachment->id}")->assertNoContent();
+        $this->deleteJson("/api/v1/job-order-item-attachments/{$attachment->id}")->assertNoContent();
 
         Storage::disk('local')->assertMissing($attachment->file_path);
     }

@@ -4,7 +4,10 @@ namespace Tests\Feature;
 
 use App\Models\AgencyVessel;
 use App\Models\Client;
+use App\Models\InvoiceLineCategory;
 use App\Models\JobOrder;
+use App\Models\ServiceItem;
+use App\Models\ServiceItemPrice;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
@@ -77,6 +80,25 @@ class ClientTest extends TestCase
 
         $this->deleteJson("/api/v1/clients/{$client->id}")->assertStatus(422);
         $this->assertDatabaseHas('clients', ['id' => $client->id, 'deleted_at' => null]);
+    }
+
+    public function test_a_client_with_catalog_prices_cannot_be_deleted(): void
+    {
+        Passport::actingAs(User::factory()->create(['role' => 'Admin']));
+
+        $client = Client::create(['name' => 'Has Prices']);
+        $category = InvoiceLineCategory::create(['name' => 'Catalog category']);
+        $item = ServiceItem::create(['category_id' => $category->id, 'code' => 'CT-1', 'name' => 'Priced item', 'pricing_type' => 'fixed_unit']);
+        ServiceItemPrice::create(['service_item_id' => $item->id, 'client_id' => $client->id, 'currency' => 'USD', 'unit_price' => 50, 'valid_from' => '2026-01-01']);
+
+        $this->deleteJson("/api/v1/clients/{$client->id}")
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'This client has catalog prices; deactivate it instead of deleting.');
+        $this->assertDatabaseHas('clients', ['id' => $client->id, 'deleted_at' => null]);
+
+        // Once the price is gone the client can go.
+        ServiceItemPrice::query()->delete();
+        $this->deleteJson("/api/v1/clients/{$client->id}")->assertNoContent();
     }
 
     public function test_finance_cannot_write_clients(): void

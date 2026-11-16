@@ -7,11 +7,12 @@ use App\Models\JobOrder;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Passport\Passport;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /**
- * DELETE /job-orders/{id} (Admin): a call that only holds its untouched master draft
- * can go, together with that draft; one with any invoiced work cannot.
+ * DELETE /job-orders/{id} (Admin): a call with no invoice goes; any invoice keeps it, even an empty draft (delete that first)
+ * and a void version (that is history). Job sheet items have their own guard: JobSheetGuardsTest.
  */
 class JobOrderDeleteTest extends TestCase
 {
@@ -28,54 +29,72 @@ class JobOrderDeleteTest extends TestCase
         $this->call = JobOrder::findOrFail($id);
     }
 
-    public function test_a_call_with_only_its_empty_master_draft_is_deleted_with_it(): void
+    private function invoice(string $status): Invoice
     {
-        $draft = $this->call->invoices()->sole();
+        return Invoice::create(['job_order_id' => $this->call->id, 'type' => 'pre_departure', 'status' => $status, 'currency' => 'USD']);
+    }
 
+    public function test_a_call_without_any_invoice_is_deleted(): void
+    {
         $this->deleteJson("/api/v1/job-orders/{$this->call->id}")->assertNoContent();
 
         $this->assertSoftDeleted($this->call);
-        $this->assertSoftDeleted($draft);
     }
 
-    public function test_a_call_whose_invoice_has_lines_cannot_be_deleted(): void
+    /** @return array<string, array{0: string}> */
+    public static function statuses(): array
     {
-        $this->call->invoices()->sole()->lines()->create(['description' => 'Agency fee', 'amount' => 100]);
+        return ['draft' => ['draft'], 'sent' => ['sent'], 'paid' => ['paid'], 'void' => ['void']];
+    }
 
-        $this->deleteJson("/api/v1/job-orders/{$this->call->id}")->assertStatus(422);
+    #[DataProvider('statuses')]
+    public function test_any_invoice_keeps_the_call(string $status): void
+    {
+        $invoice = $this->invoice($status);
+
+        $this->deleteJson("/api/v1/job-orders/{$this->call->id}")
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'This job order has invoices; it cannot be deleted.');
+
+        $this->assertNotSoftDeleted($this->call);
+        $this->assertModelExists($invoice);
+    }
+
+    public function test_the_call_goes_once_its_draft_is_deleted(): void
+    {
+        $draft = $this->invoice('draft');
+
+        $this->deleteJson("/api/v1/invoices/{$draft->id}")->assertNoContent();
+        $this->deleteJson("/api/v1/job-orders/{$this->call->id}")->assertNoContent();
+
+        $this->assertSoftDeleted($this->call);
+    }
+
+    public function test_only_admin_deletes_job_orders(): void
+    {
+        foreach (['Ops', 'Finance', 'PR'] as $role) {
+            Passport::actingAs(User::factory()->create(['role' => $role]));
+
+            $this->deleteJson("/api/v1/job-orders/{$this->call->id}")->assertForbidden();
+        }
 
         $this->assertNotSoftDeleted($this->call);
     }
 
-    public function test_a_call_with_a_sent_or_paid_invoice_cannot_be_deleted(): void
+    public function test_only_admin_deletes_a_draft(): void
     {
-        foreach (['sent', 'paid'] as $status) {
-            $this->call->invoices()->sole()->update(['status' => $status]);
+        $draft = $this->invoice('draft');
 
-            $this->deleteJson("/api/v1/job-orders/{$this->call->id}")->assertStatus(422);
+        foreach (['Ops', 'Finance', 'PR'] as $role) {
+            Passport::actingAs(User::factory()->create(['role' => $role]));
 
-            $this->assertNotSoftDeleted($this->call);
+            $this->deleteJson("/api/v1/invoices/{$draft->id}")->assertForbidden();
         }
-    }
 
-    public function test_only_admin_deletes_job_orders_and_invoices(): void
-    {
-        $invoice = $this->call->invoices()->sole();
-        Passport::actingAs(User::factory()->create(['role' => 'Ops']));
-        $this->deleteJson("/api/v1/job-orders/{$this->call->id}")->assertForbidden();
+        $this->assertModelExists($draft);
 
-        Passport::actingAs(User::factory()->create(['role' => 'Finance']));
-        $this->deleteJson("/api/v1/invoices/{$invoice->id}")->assertForbidden();
-
-        $this->assertNotSoftDeleted($invoice);
-    }
-
-    public function test_admin_soft_deletes_an_unpaid_invoice(): void
-    {
-        $invoice = Invoice::create(['job_order_id' => $this->call->id, 'invoice_number' => '0001/AST.INV/I/2026', 'status' => 'sent']);
-
-        $this->deleteJson("/api/v1/invoices/{$invoice->id}")->assertNoContent();
-
-        $this->assertSoftDeleted($invoice);
+        Passport::actingAs(User::factory()->create(['role' => 'Admin']));
+        $this->deleteJson("/api/v1/invoices/{$draft->id}")->assertNoContent();
+        $this->assertModelMissing($draft);
     }
 }

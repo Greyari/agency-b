@@ -38,7 +38,9 @@ class PermissionMatrixTest extends TestCase
         $this->assertFalse($registry->allows('Finance', 'joborders.manage'));
         $this->assertTrue($registry->allows('Finance', 'invoices.manage'));
         $this->assertFalse($registry->allows('Ops', 'invoices.manage'));
-        $this->assertTrue($registry->allows('PR', 'requests.create'));
+        $this->assertTrue($registry->allows('PR', 'jobitems.create'));
+        $this->assertFalse($registry->allows('PR', 'jobitems.price'));
+        $this->assertTrue($registry->allows('Finance', 'jobitems.price'));
         $this->assertFalse($registry->allows('PR', 'clients.manage'));
         $this->assertTrue($registry->allows('Admin', 'audit.view'));
         $this->assertFalse($registry->allows('Finance', 'users.manage'));

@@ -3,11 +3,12 @@
 namespace App\Support;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * The disk invoice-line attachments live on, chosen by ATTACHMENT_DISK
+ * The disk job sheet attachments live on, chosen by ATTACHMENT_DISK
  * (config filesystems.attachments).
  *
  * Production uses Azure Blob ("azure"). When "azure" is chosen but its container or
@@ -16,7 +17,7 @@ use Illuminate\Support\Facades\Storage;
  * disk does not survive a restart, so on Azure the AZURE_STORAGE_* settings must be set.
  *
  * Whatever the disk, browsers never reach it directly: downloads stream through the
- * API (InvoiceLineAttachmentController::file), since the storage account refuses them.
+ * API (JobOrderItemAttachmentController::file), since the storage account refuses them.
  */
 class AttachmentStorage
 {
@@ -38,6 +39,22 @@ class AttachmentStorage
     public static function disk(): Filesystem
     {
         return Storage::disk(self::diskName());
+    }
+
+    /**
+     * Delete a stored file once no attachment row points at it. Call it AFTER the row is gone and its transaction has
+     * committed: a file removed first would outlive a rollback as a row with no bytes. Records can share a file (a copy
+     * made for another record keeps the path), so the last one out removes it.
+     */
+    public static function deleteUnlessReferenced(?string $path): void
+    {
+        if ($path === null || $path === '') {
+            return;
+        }
+
+        if (! DB::table('job_order_item_attachments')->where('file_path', $path)->exists()) {
+            self::disk()->delete($path);
+        }
     }
 
     /** A container plus credentials: a connection string, or account name and key. */

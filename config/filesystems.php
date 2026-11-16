@@ -16,7 +16,7 @@ return [
     'default' => env('FILESYSTEM_DISK', 'local'),
 
     /*
-    | Disk for invoice-line attachments (App\Support\AttachmentStorage): "azure" in
+    | Disk for job sheet attachments (App\Support\AttachmentStorage): "azure" in
     | production; falls back to "local" with a warning when the Azure settings are empty.
     */
 

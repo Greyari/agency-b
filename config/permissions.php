@@ -29,20 +29,26 @@ return [
         'clients.delete' => ['group' => 'Operations', 'label' => 'Delete clients', 'roles' => ['Admin']],
         'joborders.manage' => ['group' => 'Operations', 'label' => 'Create and edit job orders, follow-ups and status', 'roles' => ['Admin', 'Ops']],
         'joborders.delete' => ['group' => 'Operations', 'label' => 'Delete job orders', 'roles' => ['Admin']],
-        'requests.create' => ['group' => 'Operations', 'label' => 'Raise PR requests on a job order', 'roles' => ['Admin', 'Ops', 'PR']],
+        'jobitems.create' => ['group' => 'Operations', 'label' => 'Add and edit job sheet items', 'roles' => ['Admin', 'Ops', 'PR']],
         'vessels.create' => ['group' => 'Operations', 'label' => 'Add vessels', 'roles' => ['Admin', 'Ops']],
         'vessels.manage' => ['group' => 'Operations', 'label' => 'Edit and delete vessels', 'roles' => ['Admin']],
 
-        'invoices.manage' => ['group' => 'Finance', 'label' => 'Create and edit invoices, lines and status', 'roles' => ['Admin', 'Finance']],
-        'invoices.delete' => ['group' => 'Finance', 'label' => 'Delete invoices', 'roles' => ['Admin']],
-        'attachments.manage' => ['group' => 'Finance', 'label' => 'Upload and delete invoice-line attachments', 'roles' => ['Admin', 'Ops', 'Finance', 'PR']],
+        'invoices.manage' => ['group' => 'Finance', 'label' => 'Create and edit draft invoices', 'roles' => ['Admin', 'Finance']],
+        'invoices.delete' => ['group' => 'Finance', 'label' => 'Delete draft invoices', 'roles' => ['Admin']],
+        'invoices.issue' => ['group' => 'Finance', 'label' => 'Issue invoices and mark them paid', 'roles' => ['Admin', 'Finance']],
+        'invoices.revise' => ['group' => 'Finance', 'label' => 'Revise issued invoices', 'roles' => ['Admin', 'Finance']],
+        'attachments.manage' => ['group' => 'Finance', 'label' => 'Upload and delete job sheet attachments', 'roles' => ['Admin', 'Ops', 'Finance', 'PR']],
         'reports.view' => ['group' => 'Finance', 'label' => 'View revenue, profit and executive reports', 'roles' => ['Admin', 'Finance']],
+        'jobitems.price' => ['group' => 'Finance', 'label' => 'Enter cost and change prices on job sheet items', 'roles' => ['Admin', 'Finance']],
+        'costs.view' => ['group' => 'Finance', 'label' => 'See cost, fee, margin and profit', 'roles' => ['Admin', 'Finance']],
 
         'categories.manage' => ['group' => 'Reference data', 'label' => 'Manage invoice-line categories', 'roles' => ['Admin']],
+        'catalog.manage' => ['group' => 'Reference data', 'label' => 'Manage the service catalog and its prices', 'roles' => ['Admin', 'Finance']],
 
         'users.manage' => ['group' => 'Administration', 'label' => 'Manage users, sessions, imports and batch actions', 'roles' => ['Admin'], 'locked' => true],
         'audit.view' => ['group' => 'Administration', 'label' => 'View and export the audit trail', 'roles' => ['Admin'], 'locked' => true],
         'roles.manage' => ['group' => 'Administration', 'label' => 'View and edit the role permission matrix', 'roles' => ['Admin'], 'locked' => true],
+        'settings.billing' => ['group' => 'Administration', 'label' => 'Manage bank accounts and the company profile', 'roles' => ['Admin']],
     ],
 
 ];
