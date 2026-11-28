@@ -147,6 +147,11 @@ final class BankAccountTest extends TestCase
             'default is not a boolean' => [['isDefault' => 'maybe'], 'isDefault'],
             'active is not a boolean' => [['isActive' => 'maybe'], 'isActive'],
             'a list as a name' => [['bankName' => ['a']], 'bankName'],
+            'a NUL in the bank name' => [['bankName' => 'Bank'.chr(0).'X'], 'bankName'],
+            'a NUL in the account name' => [['accountName' => 'PT'.chr(0).'AST'], 'accountName'],
+            'a NUL in the account number' => [['accountNumber' => '1'.chr(0).'2'], 'accountNumber'],
+            'a NUL in the swift code' => [['swiftCode' => 'BM'.chr(0).'RI'], 'swiftCode'],
+            'a NUL in the branch' => [['branch' => 'Ba'.chr(0).'tam'], 'branch'],
         ];
     }
 
@@ -157,6 +162,19 @@ final class BankAccountTest extends TestCase
         $this->create($over)->assertUnprocessable()->assertJsonValidationErrors([$key]);
 
         $this->assertSame(0, BankAccount::count());
+    }
+
+    /** @param  array<string, mixed>  $over */
+    #[DataProvider('badPayloads')]
+    public function test_the_same_bad_values_are_a_422_on_a_put(array $over, string $key): void
+    {
+        if ($key === 'currency') {
+            $this->markTestSkipped('The currency is not editable.');
+        }
+
+        $id = $this->id();
+
+        $this->putJson("/api/v1/bank-accounts/{$id}", $over)->assertUnprocessable();
     }
 
     public function test_the_widest_allowed_values_fit(): void

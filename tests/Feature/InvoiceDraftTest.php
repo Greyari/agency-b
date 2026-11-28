@@ -391,6 +391,40 @@ final class InvoiceDraftTest extends TestCase
             ->assertOk()->assertJsonPath('data.lines.0.description', 'Typed by Finance');
     }
 
+    public function test_a_percent_change_rebuilds_the_percent_in_the_text(): void
+    {
+        $item = $this->readyItem($this->jo, '1000.00', ['description' => 'Agency fee']);
+        $id = $this->postDraft($this->jo, [['jobOrderItemId' => $item->id, 'percent' => '50']])
+            ->assertCreated()->assertJsonPath('data.lines.0.description', 'Agency fee (50%)')->json('data.id');
+
+        $this->putJson("/api/v1/invoices/{$id}", ['lines' => [['jobOrderItemId' => $item->id, 'percent' => '40']]])
+            ->assertOk()
+            ->assertJsonPath('data.lines.0.amount', '400.00')
+            ->assertJsonPath('data.lines.0.description', 'Agency fee (40%)');
+    }
+
+    public function test_a_typed_amount_drops_the_automatic_percent_suffix(): void
+    {
+        $item = $this->readyItem($this->jo, '1000.00', ['description' => 'Agency fee']);
+        $id = $this->postDraft($this->jo, [['jobOrderItemId' => $item->id, 'percent' => '50']])->json('data.id');
+
+        $this->putJson("/api/v1/invoices/{$id}", ['lines' => [['jobOrderItemId' => $item->id, 'amount' => '400.00']]])
+            ->assertOk()
+            ->assertJsonPath('data.lines.0.amount', '400.00')
+            ->assertJsonPath('data.lines.0.description', 'Agency fee');
+    }
+
+    public function test_an_explicit_description_survives_a_percent_or_amount_change(): void
+    {
+        $item = $this->readyItem($this->jo, '1000.00', ['description' => 'Agency fee']);
+        $id = $this->postDraft($this->jo, [['jobOrderItemId' => $item->id, 'percent' => '50']])->json('data.id');
+
+        $this->putJson("/api/v1/invoices/{$id}", ['lines' => [['jobOrderItemId' => $item->id, 'percent' => '40', 'description' => 'Agency fee (50%) agreed']]])
+            ->assertOk()->assertJsonPath('data.lines.0.description', 'Agency fee (50%) agreed');
+        $this->putJson("/api/v1/invoices/{$id}", ['lines' => [['jobOrderItemId' => $item->id, 'amount' => '400.00', 'description' => 'Agency fee (50%)']]])
+            ->assertOk()->assertJsonPath('data.lines.0.description', 'Agency fee (50%)');
+    }
+
     public function test_a_removed_line_frees_its_portion(): void
     {
         $a = $this->readyItem($this->jo, '100.00');

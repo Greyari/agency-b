@@ -211,10 +211,14 @@ final class InvoiceDrafts
             return $line['description'];
         }
 
-        if ($existing !== null) {
+        // The text this service wrote itself: the item's words, with or without a percentage suffix. Anything else was typed by a person.
+        $automatic = $existing !== null && preg_match('/^'.preg_quote($fromItem, '/').'( \(\d+(\.\d+)?%\))?$/u', $existing) === 1;
+
+        if ($existing !== null && ! $automatic) {
             return $existing;
         }
 
+        // Not a percentage any more (a typed amount, or what is left): the automatic suffix goes.
         if (! $hasPercent) {
             return $fromItem;
         }

@@ -25,6 +25,8 @@ use Illuminate\Validation\ValidationException;
  */
 class BankAccountController extends Controller
 {
+    private const CLEAN_TEXT = 'regex:/^[^\x00]*$/u';
+
     private const RACE = 'Another default was set at the same moment; try again.';
 
     /** GET bank-accounts — not paginated: a company has a handful. */
@@ -56,11 +58,11 @@ class BankAccountController extends Controller
     {
         $data = $request->validate([
             'currency' => ['required', Rule::in(Invoice::CURRENCIES)],
-            'bankName' => ['required', 'string', 'max:255'],
-            'accountName' => ['required', 'string', 'max:255'],
-            'accountNumber' => ['required', 'string', 'max:64'],
-            'swiftCode' => ['nullable', 'string', 'max:34'],
-            'branch' => ['nullable', 'string', 'max:255'],
+            'bankName' => ['required', 'string', 'max:255', self::CLEAN_TEXT],
+            'accountName' => ['required', 'string', 'max:255', self::CLEAN_TEXT],
+            'accountNumber' => ['required', 'string', 'max:64', self::CLEAN_TEXT],
+            'swiftCode' => ['nullable', 'string', 'max:34', self::CLEAN_TEXT],
+            'branch' => ['nullable', 'string', 'max:255', self::CLEAN_TEXT],
             'isDefault' => ['nullable', 'boolean'],
             'isActive' => ['nullable', 'boolean'],
         ]);
@@ -88,11 +90,11 @@ class BankAccountController extends Controller
 
         $data = $request->validate([
             'currency' => ['prohibited'],
-            'bankName' => [...($sent('bankName') ? ['required'] : ['sometimes']), 'string', 'max:255'],
-            'accountName' => [...($sent('accountName') ? ['required'] : ['sometimes']), 'string', 'max:255'],
-            'accountNumber' => [...($sent('accountNumber') ? ['required'] : ['sometimes']), 'string', 'max:64'],
-            'swiftCode' => ['sometimes', 'nullable', 'string', 'max:34'],
-            'branch' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'bankName' => [...($sent('bankName') ? ['required'] : ['sometimes']), 'string', 'max:255', self::CLEAN_TEXT],
+            'accountName' => [...($sent('accountName') ? ['required'] : ['sometimes']), 'string', 'max:255', self::CLEAN_TEXT],
+            'accountNumber' => [...($sent('accountNumber') ? ['required'] : ['sometimes']), 'string', 'max:64', self::CLEAN_TEXT],
+            'swiftCode' => ['sometimes', 'nullable', 'string', 'max:34', self::CLEAN_TEXT],
+            'branch' => ['sometimes', 'nullable', 'string', 'max:255', self::CLEAN_TEXT],
             'isDefault' => [...($sent('isDefault') ? ['required'] : ['sometimes']), 'boolean'],
             'isActive' => [...($sent('isActive') ? ['required'] : ['sometimes']), 'boolean'],
         ]);
