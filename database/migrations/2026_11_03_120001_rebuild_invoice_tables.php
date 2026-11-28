@@ -22,8 +22,8 @@ return new class extends Migration
         if ($issued > 0 && config('agency.invoice_rebuild_ack') !== self::ACK) {
             throw new RuntimeException(
                 "This release deletes the old invoices and {$issued} of them are sent or paid. Nothing was changed. "
-                .'Take the dump, then set the App Setting INVOICE_REBUILD_ACK='.self::ACK.' and restart. '
-                .'See DEPLOYMENT.md, Rilis B6.'
+                .'Make sure a fresh dump exists, then set the App Setting INVOICE_REBUILD_ACK='.self::ACK.' and restart. '
+                .'See DEPLOYMENT.md, "Rilis B4–B6".'
             );
         }
 

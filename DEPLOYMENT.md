@@ -45,7 +45,7 @@ Secret selalu Key Vault reference ke `kv-bt-apps`, dibaca managed identity app:
 | Setting | Secret |
 |---|---|
 | `APP_KEY` | `agency-app-key` |
-| `DB_PASSWORD` | `pg-admin-password` |
+| `DB_PASSWORD` | `agency-db-password` (role `agency_app`, sejak 2026-11-26; bukan lagi `pg-admin-password`) |
 | `PASSPORT_PRIVATE_KEY` / `PASSPORT_PUBLIC_KEY` | `agency-passport-private-key` / `-public-key` |
 | `PASSPORT_PASSWORD_CLIENT_ID` / `_SECRET` | `agency-passport-client-id` / `-client-secret` |
 | `SEED_USER_PASSWORD` | `agency-seed-user-password` |
@@ -90,6 +90,280 @@ Catatan: Azure sudah pernah di-seed (2026-09-14) dengan versi seeder lama, jadi
 `admin@`, `ops@` dan `finance@agency.local` mungkin sudah ada di `db_agency`. Seeder baru tidak
 menghapusnya — nonaktifkan lewat halaman Users bila tidak dipakai.
 
+## Rilis B4–B6: katalog, job sheet, invoice baru
+
+> Pesan galat migrasi `2026_11_03_120001` merujuk ke bagian ini ("See DEPLOYMENT.md, "Rilis B4–B6"").
+
+**Status (2026-11-28):** kode API B4–B6 = commit `4f0c0fd`, sudah ada di `origin/production`. Run deploy-nya
+(`43861631207`, 2026-11-16) **gagal di `composer audit`**, jadi produksi masih menjalankan B3 (`ba7c329`) dan
+tidak ada yang berubah di database. Pohon kerja kini membawa bump `composer.lock` (Laravel 13.44.1, Symfony
+8.1.12–13, phpseclib 3.0.59) yang membersihkan audit, plus perbaikan temuan review akhir. SPA B4–B6 = commit lokal
+`ad2a797` di `agency-web-react`, belum di-push. **Push API berikutnya men-deploy B4, B5 dan B6 sekaligus**, termasuk
+migrasi destruktif `120001`. Tidak ada jalur "hanya B4" lewat `production`.
+
+**Isi:**
+- **B4, katalog layanan.** `service_items` (di bawah kategori yang ada; tipe harga `fixed_unit`,
+  `cost_plus_percent`, `ad_hoc`; `default_fee_pct`) dan `service_item_prices` (harga bertanggal, umum atau per
+  klien, per mata uang, rentang tidak boleh tumpang tindih). Alias B3 dihapus (`/api/v1/port-calls`, input
+  `portCallId`). Kategori pindah ke controller dan tidak bisa dihapus selama dipakai katalog. Klien yang punya harga
+  katalog tidak bisa dihapus, dan `MergeClientsCommand` memindahkan harga serta menolak bila dua klien punya harga
+  bertumpuk.
+- **B5, Job Sheet.** `job_order_items` + `job_order_item_attachments`. Harga adalah **snapshot** saat item
+  ditambahkan (dari katalog, di mata uang JO, untuk klien JO); menimpa harga hasil hitung wajib beralasan dan
+  tercatat. Master draft otomatis dan "PR request" **dicabut**. Mata uang JO terkunci begitu JO punya item atau invoice,
+  dan JO yang punya item tidak bisa dihapus.
+- **B6, invoice dibangun ulang di atas item.** Tabel `invoices`, `invoice_lines`, `bank_accounts` baru; invoice lama,
+  baris, dan lampiran barisnya **dihapus** (keputusan owner K-32). Daur hidup: `draft` → `sent` (terbit, nomor diambil
+  saat terbit) → `paid`; invoice terbit tidak diedit tetapi **direvisi** (versi lama `void`, versi baru nomor sama +
+  `-R1`). Over-billing dijaga dengan row lock. Laporan revenue/profit, dashboard, ekspor, PDF per invoice, rekening
+  per mata uang, dan profil perusahaan ditulis ulang. Cost, fee, dan profit hanya untuk capability `costs.view`.
+
+**Migrasi** (urut, jalan dari entrypoint):
+1. `2026_11_03_100001_create_service_catalog_tables`
+2. `2026_11_03_110001_rename_request_capability` (`requests.create` → `jobitems.create` di matriks tersimpan)
+3. `2026_11_03_110002_create_job_sheet_tables`
+4. `2026_11_03_120001_rebuild_invoice_tables` (**destruktif**, dijaga `INVOICE_REBUILD_ACK`)
+5. `2026_11_03_120002_split_invoice_capabilities` (`invoices.manage` tersimpan ikut mengisi `invoices.issue`
+   dan `invoices.revise`)
+
+**Capability:** baru `catalog.manage`, `costs.view`, `jobitems.price`, `invoices.issue`, `invoices.revise`,
+`settings.billing`; `requests.create` berganti nama jadi `jobitems.create`; label `invoices.manage`,
+`invoices.delete`, `attachments.manage` berubah. Default: Admin dan Finance memegang katalog, cost, harga item,
+terbit/revisi; Admin, Ops, PR memegang `jobitems.create`; `settings.billing` hanya Admin.
+
+**Endpoint dihapus:** semua route invoice lama (antara lain `convert-to-final`, `next-number`, ubah status bebas,
+`invoice-lines/*`, lampiran baris invoice termasuk route publik `…/file`), `POST job-orders/{id}/requests`, dan alias
+`port-calls`. **Endpoint baru:** `service-items` (+ `prices`, `price-quote`), `job-orders/{id}`, `job-orders/{id}/items`,
+`job-orders/{id}/billing-summary`, `job-order-items/*`, `job-order-item-attachments/*`,
+`invoices/{id}/issue|mark-paid|revise|pdf`, `bank-accounts`, `settings/company-profile`.
+
+**Prasyarat:**
+1. Commit API (termasuk `composer.lock` dan teks ini) dan SPA `ad2a797` sudah final. Di pohon BE: `composer audit` dan
+   `pint --test` exit 0 (langkah pertama `quality.yml`; kalau gagal, tidak ada yang ter-deploy, dan itu persis yang
+   terjadi pada run `43861631207`).
+2. `RUN_MIGRATIONS` = `1` (cek seperti di Rilis B3, prasyarat 3). Gerbang health hanya `select 1`.
+3. Catat untuk rollback: sha API yang sedang jalan (`"build"` di `GET <SWA>/api/v1/health`, harus `ba7c329…`) dan run
+   workflow SPA terakhir yang hijau sebelum B4 (SPA `8135f33`, di `agency-web-react`).
+4. Waktu rilis di luar jam kerja, bukan 02:30 UTC (09:30 WIB, `audit:archive`). Beri tahu Finance dan Ops dulu: invoice
+   lama, **termasuk draft yang sudah berisi baris**, hilang. Penjaga hanya berhenti untuk invoice `sent`/`paid`; draft
+   dihapus tanpa peringatan.
+5. Titik rollback kedua: point-in-time restore `psq-bt-apps` (retensi 30 hari). Catat waktu UTC tepat sebelum push.
+6. Agen tidak boleh membaca password database dari Key Vault. Hitungan baris dan dump dikerjakan owner.
+
+**Urutan** (setiap langkah selesai sebelum langkah berikutnya; push API adalah titik tanpa jalan kembali selain dump):
+
+1. **Hitung baris (owner)**, dari IP kantor yang ada di firewall `psq-bt-apps`, lalu laporkan angkanya. Login `agency_app`
+   (password: Key Vault `agency-db-password`) cukup; semuanya hanya membaca.
+
+   ```sql
+   SELECT status, count(*) FROM invoices WHERE deleted_at IS NULL GROUP BY status ORDER BY status;
+   SELECT count(*) AS invoices_all, count(*) FILTER (WHERE deleted_at IS NULL) AS invoices_live FROM invoices;
+   SELECT count(*) AS lines FROM invoice_lines;
+   SELECT count(*) AS attachments FROM invoice_line_attachments;
+   -- angka yang akan disebut penjaga migrasi ("... N of them are sent or paid")
+   SELECT count(*) AS sent_or_paid FROM invoices WHERE deleted_at IS NULL AND status IN ('sent', 'paid');
+   -- draft yang berisi pekerjaan (akan hilang tanpa peringatan)
+   SELECT count(*) AS drafts_with_lines FROM invoices i
+   WHERE i.deleted_at IS NULL AND i.status = 'draft'
+     AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id AND l.deleted_at IS NULL);
+   -- nomor tertinggi per tahun, dengan aturan yang sama seperti migrasi (baris terhapus ikut dihitung)
+   SELECT substring(invoice_number from '/(\d{4})$') AS year,
+          max(substring(invoice_number from '^(\d{1,9})/')::int) AS highest
+   FROM invoices
+   WHERE invoice_number ~ '^\d{1,9}/AST\.INV/[IVXLC]+/\d{4}$'
+   GROUP BY 1 ORDER BY 1;
+   SELECT invoice_number, type, status, deleted_at IS NOT NULL AS deleted
+   FROM invoices ORDER BY invoice_number DESC LIMIT 5;
+   ```
+
+   Simpan `highest` per tahun: langkah 8 membandingkannya dengan penghitung baru. Draft master kosong (satu per JO) ikut
+   hilang bersama tabelnya; itu disengaja (K-08).
+
+2. **Pasang pengakuan penghapusan (owner), SEBELUM dump.** Mengubah App Setting me-restart app, jadi urutannya harus
+   begini; kalau dibalik, restart jatuh di antara dump dan push dan dump menjadi basi. Container B3 yang berjalan tidak
+   membaca setting ini, jadi aman:
+
+   ```powershell
+   az webapp config appsettings set -g rg-init-bt-apps -n as-api-agency-bt-apps --settings INVOICE_REBUILD_ACK=delete-old-invoices
+   ```
+
+   Tunggu health `ok` dengan sha lama. Tanpa setting ini, selama ada invoice `sent`/`paid`, migrasi berhenti sebelum
+   men-drop apa pun, `set -e` mematikan container, dan gerbang health gagal sesudah sekitar 7,5 menit. Tidak ada data
+   hilang, tetapi API menjawab error sampai setting dipasang (obat: pasang setting, container restart, migrasi jalan; atau
+   arahkan kembali ke image lama).
+
+3. **Dump `db_agency` tepat sebelum push (owner).** Satu-satunya jalur rollback data yang tidak bergantung pada PITR.
+   Password lewat environment, jangan di file atau riwayat shell. `pg_dump` klien harus versi 18 atau lebih baru
+   (server PostgreSQL 18; klien lebih lama menolak).
+
+   **Login yang dipakai: `agency_app`** (secret `agency-db-password`). Alasannya: role itu pemilik semua tabel `db_agency`
+   sehingga bisa membaca semuanya; dump tidak memerlukan hak admin; dan password admin (`pg-admin-password`) memang mau
+   dipensiunkan (`docs/db-credential-separation-2026-11-24.md`, Fase 4), jadi jangan dibaca hanya untuk dump. `pgadmin`
+   juga bisa (ia anggota `agency_app`), tetapi tidak ada gunanya. Karena dump memakai `--no-owner --no-acl`, siapa yang
+   membuatnya tidak masuk ke berkas. `pgadmin` hanya dibutuhkan saat rollback (mengosongkan schema).
+
+   ```bash
+   export PGPASSWORD='<isi agency-db-password>'
+   export PGSSLMODE=require
+   pg_dump --format=custom --no-owner --no-acl --host psq-bt-apps.postgres.database.azure.com \
+           --username agency_app --dbname db_agency --file db_agency-preB4B6-<YYYYMMDD-HHMM>.dump
+   pg_restore --list db_agency-preB4B6-<YYYYMMDD-HHMM>.dump | head      # dump bisa dibaca
+   sha256sum db_agency-preB4B6-<YYYYMMDD-HHMM>.dump
+   unset PGPASSWORD
+   ```
+
+   (PowerShell: `$env:PGPASSWORD = '…'` lalu `Remove-Item Env:PGPASSWORD`.) Catat juga waktu UTC dump ini; itu titik PITR.
+
+4. **Push API `production`.** `deploy.yml`: `quality.yml` (audit, Pint, SQLite, job PostgreSQL), build, swap, gerbang
+   health. Selama swap (beberapa menit) lihat "Akibat selama jendela deploy".
+
+5. **Cek API sebelum SPA** (login sebagai owner; untuk request terautentikasi pakai token dari login SPA lama atau
+   klien API). Kalau satu saja gagal, jangan push SPA; fix-forward atau Rollback B4–B6.
+   - `GET /api/v1/health` menyebut sha baru.
+   - Log container (`az webapp log tail`) menunjukkan lima migrasi `2026_11_03_*` `DONE`; atau
+     `SELECT migration FROM migrations WHERE migration LIKE '2026_11_03_%' ORDER BY id;` mengembalikan tepat lima baris
+     (`100001`, `110001`, `110002`, `120001`, `120002`).
+   - Baris audit `invoices.rebuilt` ada (ditulis hanya bila ada invoice yang dihapus) dengan jumlah yang sama seperti
+     langkah 1:
+     `SELECT created_at, properties::text FROM activity_log WHERE event = 'invoices.rebuilt' ORDER BY id DESC LIMIT 1;`
+     (juga tampil di layar Audit trail, modul admin).
+   - `GET /api/v1/invoices` menjawab 200 dengan `data` kosong; `GET /api/v1/service-items` 200;
+     `GET /api/v1/job-orders?status=ongoing` 200 tanpa kunci `invoices` di barisnya.
+   - Nol baris `SQLSTATE` atau `ERROR` di log sejak deploy (`az webapp log tail`, atau Log Analytics `log-bt-apps`:
+     hitung saja, jangan dump isinya).
+
+6. **Push SPA `production`** (`ad2a797`), lalu minta pengguna **reload** (pola keputusan B3 Q5).
+
+7. **Setup oleh Admin** di Settings → Billing: profil perusahaan (nama wajib; penerbitan menolak nama kosong) dan satu
+   rekening aktif **default** per mata uang yang akan dipakai (USD, SGD, IDR). Tanpa rekening default aktif untuk mata
+   uang sebuah invoice, penerbitan ditolak 422 dan tidak membakar nomor. Admin juga mengisi katalog (Reference data →
+   Service catalog) dan memberi Finance capability yang perlu di layar Roles bila matriks produksi sudah pernah diubah.
+
+8. **Cek penghitung nomor invoice sebelum invoice pertama terbit (owner).** Migrasi menanam `document_counters`
+   (`scope = 'invoice'`) dari nomor lama tertinggi per tahun. Bandingkan dengan `highest` dari langkah 1:
+
+   ```sql
+   SELECT scope, year, last FROM document_counters WHERE scope = 'invoice' ORDER BY year;
+   ```
+
+   `last` per tahun harus sama dengan `highest`; invoice berikutnya bernomor `last + 1`. Kalau tidak ada baris untuk
+   suatu tahun (tak ada nomor lama yang cocok pola), nomor pertama tahun itu adalah `0001`.
+
+   **Keputusan owner:** default = lanjut dari nomor lama tertinggi (produksi: `0376` → `0377`). Kalau buku AST sudah
+   di nomor lain (sampel Agustus dan September memakai `0035` dan `0063`), sebutkan angkanya. Untuk memasangnya
+   (bekerja juga bila baris belum ada; tidak pernah menurunkan nilai; tahun = tahun tanggal invoice, WIB):
+
+   ```sql
+   INSERT INTO document_counters (scope, year, last, created_at, updated_at)
+   VALUES ('invoice', 2026, <nomor terakhir yang sudah keluar>, now(), now())
+   ON CONFLICT (scope, year) DO UPDATE
+     SET last = GREATEST(document_counters.last, EXCLUDED.last), updated_at = now();
+   ```
+
+   Penghitung per tahun: invoice bertanggal 2027 memakai baris `year = 2027` yang dimulai dari 0, jadi nomor pertama 2027
+   adalah `0001` kecuali baris itu dipasang juga.
+
+9. **Uji tanpa membakar nomor.** Buat draft dari satu JO, unduh PDF-nya (bertanda `DRAFT`, "Not issued"), lalu hapus
+   draft itu. **Jangan menerbitkan invoice uji di produksi:** setiap terbit memakai satu nomor nyata dan nomor
+   tidak pernah ditarik kembali; revisi pun mempertahankan nomornya.
+
+10. **Bersihkan (owner):** hapus pengakuan, sesudah semua cek di atas lolos (menghapus setting me-restart app lagi).
+
+    ```powershell
+    az webapp config appsettings delete -g rg-init-bt-apps -n as-api-agency-bt-apps --setting-names INVOICE_REBUILD_ACK
+    ```
+
+    Test server (`docker-compose.test.yml`): database di sana yang berisi invoice `sent`/`paid` butuh setting yang sama
+    sebelum image baru dijalankan.
+
+**Akibat selama jendela deploy (SPA lama = B3 terhadap API baru):** tidak pernah penulisan diam-diam yang salah;
+yang terjadi 404/422.
+- Daftar dan ekspor invoice, layar laporan, dan kartu dashboard bisa menjawab error atau kosong sampai reload
+  (bentuk jawaban laporan berubah: nilai uang kini string dua desimal).
+- Menyimpan, menghapus, atau mengubah status invoice dari layar lama gagal (route lama hilang; `status`,
+  `invoiceNumber`, dan `currency` kini ditolak 422 `prohibited`).
+- Tombol PR request gagal 404 (route dicabut). Board memuat JO tanpa chip invoice (`invoices` tidak ada lagi di
+  barisnya); tidak crash.
+- Selama swap, container B3 yang masih melayani mencari tabel invoice lama dan gagal di tabel baru; ia tidak menulis baris
+  berbentuk lama.
+- **Jangan menyimpan layar Roles selama swap.** Container lama menulis seluruh matriks kembali tanpa
+  `invoices.issue`, `invoices.revise`, `jobitems.*`, `catalog.manage`, `costs.view`, dan `settings.billing`, sehingga
+  izin yang diberikan lewat matriks (termasuk hasil migrasi `120002`) hilang dan kembali ke default. Kalau terlanjur,
+  simpan ulang matriksnya setelah swap.
+
+**Rollback B4–B6:**
+- Prosedur "Rollback" umum di bawah dan "Rollback B3" **tidak berlaku**. `migrate:rollback` juga bukan jalan kembali
+  (database privat, image tanpa sshd; `down()` migrasi `120001` hanya membuat ulang tabel lama yang **kosong**).
+- Pilihan pertama: fix-forward. Kalau harus mundur, **urutannya penting** (image lama terhadap skema baru menjawab 500;
+  restore tanpa mengosongkan database meninggalkan tabel yang tidak ada di dump):
+  1. **Hentikan app:** `az webapp stop -g rg-init-bt-apps -n as-api-agency-bt-apps`
+  2. **Kosongkan schema `public` sebagai `pgadmin`**, terhubung ke `db_agency` (bukan `postgres`). Jangan
+     `pg_restore --clean`: ia hanya menghapus objek yang ada di dump, jadi `service_items`, `service_item_prices`,
+     `job_order_items`, `job_order_item_attachments`, dan `bank_accounts` tertinggal dan deploy berikutnya mati di
+     `relation "service_items" already exists`. Jangan pula `DROP DATABASE`: itu membuka lagi `CONNECT` untuk `PUBLIC`
+     dan menghapus hak `agency_app`.
+
+     ```sql
+     -- cek dulu: pgadmin pemilik database; schema public milik pg_database_owner atau pgadmin
+     SELECT pg_get_userbyid(datdba) AS db_owner FROM pg_database WHERE datname = 'db_agency';
+     SELECT pg_get_userbyid(nspowner) AS schema_owner FROM pg_namespace WHERE nspname = 'public';
+
+     BEGIN;
+     SET LOCAL lock_timeout = '10s';       -- gagal keras bila ada sesi lain (mis. pgAdmin 4) yang masih memegang tabel
+     DROP SCHEMA public CASCADE;
+     CREATE SCHEMA public;
+     GRANT USAGE, CREATE ON SCHEMA public TO agency_app;
+     COMMIT;
+     ```
+
+     Hak tingkat database `agency_app` (`CONNECT`, `TEMPORARY`) tidak tersentuh karena menempel pada database, bukan
+     schema. Semua perintah ini hanya butuh pemilik database; tidak ada yang butuh superuser. Kalau `DROP SCHEMA`
+     ditolak, alternatifnya (belum dicoba): sebagai `agency_app`, hapus setiap tabel `public` satu per satu
+     (`DROP TABLE … CASCADE` lewat blok `DO` atas `pg_tables`); schema dan hak tidak tersentuh.
+  3. **Restore dengan kepemilikan `agency_app`.** Jangan restore sebagai `pgadmin` tanpa `--role`: semua tabel menjadi
+     milik `pgadmin`, image B3 menjawab "permission denied for table users", dan deploy B4–B6 berikutnya mati di
+     `must be owner of table …` (juga melanggar invarian yang dicek `infra/db/verify-app-role.sql`).
+
+     ```bash
+     export PGPASSWORD='<password pgadmin>'; export PGSSLMODE=require
+     pg_restore --no-owner --no-acl --role=agency_app --single-transaction --exit-on-error \
+                --host psq-bt-apps.postgres.database.azure.com --username pgadmin --dbname db_agency \
+                db_agency-preB4B6-<…>.dump
+     ```
+
+     Atau langsung sebagai `agency_app` (`--username agency_app`, tanpa `--role`): tabelnya otomatis miliknya, dan
+     `agency_app` sudah punya `CREATE` pada schema. Yang kedua mengandalkan satu asumsi lebih sedikit.
+  4. **Verifikasi sebagai `agency_app`:**
+     `psql -X -v ON_ERROR_STOP=1 --host psq-bt-apps.postgres.database.azure.com --username agency_app --dbname db_agency -f D:\INIT-ASL\infra\db\verify-app-role.sql`
+     (`tables_visible` = `tables_owned`; DDL dan DML probe berhasil dan dibatalkan), lalu:
+
+     ```sql
+     SELECT migration FROM migrations ORDER BY id DESC LIMIT 1;   -- 2026_10_29_100005_add_pics_currency_and_actual_times
+     SELECT to_regclass('public.service_items') IS NULL AS no_catalog, to_regclass('public.bank_accounts') IS NULL AS no_bank;
+     SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'total';  -- 1
+     ```
+  5. **Baru sekarang** arahkan container ke image lama dan nyalakan:
+     `az webapp config container set -g rg-init-bt-apps -n as-api-agency-bt-apps --container-image-name acrbtapps.azurecr.io/agency-api:<sha-sebelumnya>`,
+     lalu `az webapp start -g rg-init-bt-apps -n as-api-agency-bt-apps`; `GET <SWA>/api/v1/health` harus
+     `"build":"<sha-sebelumnya>"` dan `"status":"ok"`.
+  6. **SPA kembali:** di `agency-web-react`, buka run workflow SPA terakhir yang hijau sebelum B4 (prasyarat 3), lalu
+     "Re-run all jobs".
+  7. **Akibatnya, beri tahu pengguna:**
+     - Semua penulisan sesudah dump hilang (JO, item, invoice, pengguna, sesi).
+     - Nomor invoice yang sempat terbit sesudah dump akan terbit lagi untuk invoice lain saat B4–B6 di-deploy ulang
+       (dump tidak memuat penghitung `invoice`; migrasi menanamnya dari nomor lama). Tarik kembali nomor yang sudah
+       dikirim ke klien. Nomor JO yang terbit sesudah dump juga terbit lagi (penghitung kembali ke nilai dump).
+     - Branch `production` masih memuat `4f0c0fd`, jadi push berikutnya men-deploy B4–B6 lagi, dan karena dump
+       memuat invoice `sent`/`paid`, **`INVOICE_REBUILD_ACK` harus dipasang lagi** sebelum itu (langkah 10 sudah
+       menghapusnya). Jangan push sampai perbaikannya siap.
+- **Jalur kedua: PITR.** Kalau dump rusak atau tak terbaca: `az postgres flexible-server restore` dari `psq-bt-apps`
+  ke server baru pada waktu UTC sebelum push, tambahkan aturan firewall untuk IP kantor di server baru, `pg_dump`
+  `db_agency` dari sana (login `pgadmin` server baru), lalu lanjut dari langkah 2 di atas terhadap produksi. Hapus
+  server sementara sesudahnya (kunci `lock-psq-bt-apps` hanya menempel pada server aslinya).
+
+**Sesudah rilis:** alias `port-calls` dan `portCallId` sudah hilang di rilis ini (rencana B3). Catatan lanjutan yang tidak
+menghalangi rilis ada di `Agency/docs/plan/REMAINING-WORK.md` (baris 73 dan seterusnya).
+
 ## Rilis B3: job order (`port_calls` → `job_orders`)
 
 Isi: tabel `port_calls` jadi `job_orders` (beserta index, constraint, dan kunci JSON `job_order_id` /
@@ -112,6 +386,9 @@ lengkap: `Agency/docs/superpowers/plans/2026-10-29-agency-b3-job-orders.md` (di 
    yang dipakai untuk dump/restore, Rollback B3 langkah 3 wajib diikuti
    `GRANT ALL ON SCHEMA public TO <user app>; GRANT ALL ON ALL TABLES IN SCHEMA public TO <user app>; GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO <user app>;`
    Tanpa itu objek hasil restore milik admin, dan image lama gagal dengan "permission denied".
+   **Basi sejak 2026-11-26:** app kini login sebagai `agency_app`, pemilik semua tabel `db_agency`. Restore harus
+   memakai `--role=agency_app` (atau login `agency_app`), bukan `GRANT` sesudahnya, dan jangan pernah
+   `REASSIGN OWNED BY pgadmin`. Ikuti langkah di *Rollback B4–B6* (di atas) untuk urutan yang benar.
 6. Catat untuk rollback: sha BE yang sedang jalan (`"build"` di `GET <SWA>/api/v1/health`) dan run
    workflow SPA terakhir yang hijau di `agency-web-react`.
 
@@ -187,7 +464,7 @@ yang diberikan lewat matriks hilang. Kalau terlanjur, simpan ulang matriksnya se
      `document_counters`); tarik kembali nomor yang sudah dikirim ke klien. Branch `production` BE masih
      memuat commit B3, jadi push berikutnya men-deploy B3 lagi. Jangan push sampai perbaikannya siap.
 
-**Sesudah rilis:** di B4, hapus alias `port-calls`, input `portCallId`, dan `JobOrderRouteAliasTest`.
+**Sesudah rilis:** di B4, hapus alias `port-calls`, input `portCallId`, dan `JobOrderRouteAliasTest` (dilakukan di B4, belum ter-deploy).
 
 ## Rilis 2026-10-29: hotfix login (`activity_log.subject_id`)
 
@@ -257,8 +534,8 @@ pekerjaan berjalan) dijadwalkan di B13.
 
 Tidak ada rollback otomatis: saat gerbang health gagal, migrasi biasanya sudah jalan, dan image
 lama di atas skema baru sering lebih buruk. Pengecualian: rilis hotfix 2026-10-29 aman dikembalikan
-dengan cara ini saja (lihat bagian rilisnya). Prosedur di bagian ini **tidak berlaku untuk B3**; lihat
-"Rollback B3" di bagian Rilis B3. Baca log dulu:
+dengan cara ini saja (lihat bagian rilisnya). Prosedur di bagian ini **tidak berlaku untuk B3 maupun B4–B6**; lihat
+"Rollback B3" di Rilis B3 dan "Rollback B4–B6" di Rilis B4–B6. Baca log dulu:
 
 ```powershell
 az webapp log tail -g rg-init-bt-apps -n as-api-agency-bt-apps
