@@ -8,12 +8,26 @@ use Laravel\Passport\Passport;
 use Throwable;
 
 /**
- * Reads the two identifiers a session needs out of Passport's token strings, without a database round trip and
- * without trusting anything: both come from tokens this same app just signed or encrypted.
+ * ============================================================================
+ * Class PassportTokens
+ * ============================================================================
+ * Deskripsi: Utilitas ekstraksi identifier token Passport tanpa query database
+ *            tambahan untuk pelacakan sesi (`AuthSession`) saat login dan refresh.
+ *
+ * ALUR KERJA (TOKEN EXTRACTION FLOW):
+ * 1. `accessTokenId()`              : Membaca klaim `jti` dari JWT access token.
+ * 2. `accessTokenIdOfRefreshToken()`: Mendekripsi blob refresh token Passport
+ *    menggunakan kunci enkripsi Passport untuk memperoleh `access_token_id` lama.
+ * ============================================================================
  */
 final class PassportTokens
 {
-    /** The `jti` claim of a signed access-token JWT = the id of its oauth_access_tokens row. */
+    /**
+     * Mengambil klaim `jti` (ID baris `oauth_access_tokens`) dari JWT access token.
+     *
+     * @param  string  $jwt  String JWT access token
+     * @return string|null ID token atau `null` jika format JWT tidak valid
+     */
     public static function accessTokenId(string $jwt): ?string
     {
         $parts = explode('.', $jwt);
@@ -28,8 +42,11 @@ final class PassportTokens
     }
 
     /**
-     * A refresh token is an encrypted blob naming the access token it was issued with. Decrypting it tells us which
-     * session a refresh belongs to, before the grant revokes that access token.
+     * Mendekripsi refresh token Passport untuk mengetahui `access_token_id` asal
+     * sebelum proses refresh mencabut token akses sebelumnya.
+     *
+     * @param  string  $refreshToken  String refresh token terenkripsi
+     * @return string|null ID access token asal atau `null` bila gagal didekripsi
      */
     public static function accessTokenIdOfRefreshToken(string $refreshToken): ?string
     {

@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/services.php
+ *
+ * @description Konfigurasi kredensial layanan pihak ketiga dan pengaturan
+ *              Laravel Passport (`password_client_id`, TTL token & refresh token).
+ * ============================================================================
+ */
+
 return [
 
     /*

@@ -6,16 +6,31 @@ use GeoIp2\Database\Reader;
 use Throwable;
 
 /**
- * Approximate place of an address, strictly offline.
+ * ============================================================================
+ * Class GeoLocator
+ * ============================================================================
+ * Deskripsi: Resolusi perkiraan lokasi alamat IP untuk daftar sesi aktif secara
+ *            100% offline (tanpa panggilan API eksternal).
  *
- * - Private, loopback and link-local addresses → 'internal' (the SPA shows "Internal network").
- * - A public address is looked up ONLY in a local MaxMind GeoLite2/GeoIP2 City database, and only when both the
- *   `geoip2/geoip2` package is installed and GEOIP_DATABASE_PATH points at a readable .mmdb file. Neither is
- *   shipped: an address is never sent to an external service (owner rule), so without a database the answer is null
- *   and the SPA shows "Unknown".
+ * ALUR KERJA (OFFLINE GEOIP FLOW):
+ * 1. Alamat IP tidak valid mengembalikan `null`.
+ * 2. Alamat private, loopback, atau link-local mengembalikan `'internal'`.
+ * 3. Alamat publik dicari hanya pada database lokal MaxMind `.mmdb` bila
+ *    paket `geoip2/geoip2` dan `GEOIP_DATABASE_PATH` tersedia; selain itu `null`.
+ * ============================================================================
  */
 final class GeoLocator
 {
+    // ============================================================================
+    // 1. RESOLUSI LOKASI PUBLIK (PUBLIC API)
+    // ============================================================================
+
+    /**
+     * Menentukan label lokasi offline dari alamat IP klien.
+     *
+     * @param  string|null  $ip  Alamat IPv4/IPv6 klien
+     * @return string|null `'internal'`, `'City, Country'`, atau `null`
+     */
     public static function locate(?string $ip): ?string
     {
         if ($ip === null || filter_var($ip, FILTER_VALIDATE_IP) === false) {
@@ -29,12 +44,28 @@ final class GeoLocator
         return self::lookup($ip);
     }
 
+    // ============================================================================
+    // 2. HELPER DETEKSI JARINGAN & MMDB (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Memeriksa apakah IP termasuk rentang private, loopback, atau reserved.
+     *
+     * @param  string  $ip  Alamat IP valid
+     * @return bool True jika alamat internal/private
+     */
     private static function isInternal(string $ip): bool
     {
         // FILTER_FLAG_NO_PRIV_RANGE + NO_RES_RANGE reject 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fc00::/7, fe80::/10.
         return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
     }
 
+    /**
+     * Mencari nama kota dan negara dari berkas `.mmdb` lokal tanpa jaringan eksternal.
+     *
+     * @param  string  $ip  Alamat IP publik valid
+     * @return string|null Nama kota/negara atau `null` bila database tidak tersedia
+     */
     private static function lookup(string $ip): ?string
     {
         $database = (string) config('agency.geoip.database');

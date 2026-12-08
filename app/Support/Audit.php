@@ -6,35 +6,58 @@ use Illuminate\Database\Eloquent\Model;
 use Spatie\Activitylog\Models\Activity;
 
 /**
- * The one door into the audit trail (spatie/laravel-activitylog table `activity_log`).
+ * ============================================================================
+ * Class Audit
+ * ============================================================================
+ * Deskripsi: Pintu tunggal pencatatan jejak audit aplikasi ke tabel `activity_log`
+ *            (`spatie/laravel-activitylog`) untuk kanal `auth`, `data`, `export`,
+ *            dan `admin`.
  *
- * Modules (`log_name`): auth (sign-in/out, failures, password), data (record changes), export (downloads,
- * exports, imports) and admin (user / role / permission administration). Rows written by the models' own
- * LogsActivity trait before this existed are named 'default' and are treated as 'data'.
- *
- * Two guarantees live here so no caller has to remember them:
- *  - the caller's address and browser are stamped on EVERY row (see requestContext(), used by the Activity
- *    `creating` hook in AppServiceProvider as well, so model-driven rows are covered too);
- *  - nothing that looks like a secret ever reaches the table (sanitize()).
+ * ALUR KERJA & JAMINAN KEAMANAN (AUDIT GUARANTEES):
+ * 1. Setiap baris log otomatis dilengkapi IP & User-Agent via `requestContext()`
+ *    (juga dipanggil pada hook `Activity::creating` di `AppServiceProvider`).
+ * 2. Seluruh kunci properti yang menyerupai kredensial/rahasia disensor menjadi
+ *    `'[redacted]'` secara rekursif oleh `sanitize()`.
+ * ============================================================================
  */
 final class Audit
 {
+    // ============================================================================
+    // 1. KONSTANTA KANAL LOG & POLA RAHASIA (CONSTANTS)
+    // ============================================================================
+
+    /** Kanal log autentikasi, kegagalan login, sesi, dan password. */
     public const AUTH = 'auth';
 
+    /** Kanal log perubahan data operasional & master. */
     public const DATA = 'data';
 
+    /** Kanal log unduhan, ekspor, dan impor spreadsheet/PDF. */
     public const EXPORT = 'export';
 
+    /** Kanal log administrasi pengguna, role, izin, dan retensi audit. */
     public const ADMIN = 'admin';
 
-    /** Log names that count as ordinary activity; the admin trail is kept apart. */
+    /** Nama log yang dikelompokkan sebagai aktivitas biasa (terpisah dari jejak admin). */
     public const ACTIVITY_LOGS = ['auth', 'data', 'export', 'default'];
 
-    /** Property keys whose value must never be stored. */
+    /** Pola regex nama kunci properti sensitif yang wajib disensor. */
     private const SECRET_KEY = '/pass(word)?|secret|token|authorization|api[-_]?key|credential|cookie|otp/i';
 
+    // ============================================================================
+    // 2. PENCATATAN EVENT & KONTEKS REQUEST (RECORDING & CONTEXT)
+    // ============================================================================
+
     /**
-     * @param  array<string, mixed>  $properties
+     * Mencatat satu event audit dengan properti yang telah disanitasi.
+     *
+     * @param  string  $log  Nama kanal log (`Audit::AUTH`, `DATA`, `EXPORT`, `ADMIN`)
+     * @param  string  $event  Nama event singkat (contoh: `auth.login`)
+     * @param  string  $description  Deskripsi terbaca manusia
+     * @param  Model|null  $subject  Model Eloquent target operasi (opsional)
+     * @param  array<string, mixed>  $properties  Metadata tambahan event
+     * @param  Model|null  $causer  Pelaku operasi (opsional)
+     * @return Activity|null Entri aktivitas yang tersimpan
      */
     public static function record(
         string $log,
@@ -59,10 +82,10 @@ final class Audit
     }
 
     /**
-     * Address and browser of the current HTTP request, or [null, null] outside one. A scheduled command or an
-     * artisan call has no caller; stamping it with 127.0.0.1 would be a false statement.
+     * Mengambil IP address dan User-Agent (maks 500 char) dari request HTTP aktif,
+     * atau `[null, null]` saat berjalan di console/scheduler di luar unit test.
      *
-     * @return array{0: ?string, 1: ?string}
+     * @return array{0: ?string, 1: ?string} Pasangan `[ip_address, user_agent]`
      */
     public static function requestContext(): array
     {
@@ -76,16 +99,26 @@ final class Audit
         return [$request->ip(), $agent === null ? null : mb_substr($agent, 0, 500)];
     }
 
+    // ============================================================================
+    // 3. SANITASI PROPERI RAHASIA (SECRET REDACTION)
+    // ============================================================================
+
+    /**
+     * Memeriksa apakah nama kunci tergolong rahasia berdasarkan pola `SECRET_KEY`.
+     *
+     * @param  string  $key  Nama kunci properti
+     * @return bool True jika nilai kunci harus disensor
+     */
     public static function isSecretKey(string $key): bool
     {
         return (bool) preg_match(self::SECRET_KEY, $key);
     }
 
     /**
-     * Recursively replace the value of every secret-looking key with a marker.
+     * Mengganti nilai setiap kunci rahasia secara rekursif dengan `'[redacted]'`.
      *
-     * @param  array<array-key, mixed>  $data
-     * @return array<array-key, mixed>
+     * @param  array<array-key, mixed>  $data  Array properti mentah
+     * @return array<array-key, mixed> Array properti aman untuk disimpan
      */
     public static function sanitize(array $data): array
     {

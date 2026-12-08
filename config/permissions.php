@@ -1,5 +1,22 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/permissions.php
+ *
+ * @description Sumber kebenaran tunggal (single source of truth) untuk daftar
+ *              kapabilitas RBAC dan role default pemegangnya (`Admin`, `Ops`, `Finance`, `PR`).
+ *
+ * ALUR KERJA (RBAC CAPABILITY MATRIX):
+ * 1. Rute API meminta kapabilitas via middleware `can_do:<capability>`.
+ * 2. `PermissionRegistry` menggabungkan konfigurasi default ini dengan matrix
+ *    yang disimpan administrator pada tabel `app_settings`.
+ * 3. Guard rail mutlak: `Admin` selalu memegang semua kapabilitas, dan kapabilitas
+ *    berlabel `locked` tidak dapat didelegasikan ke role lain.
+ * ============================================================================
+ */
+
 use App\Models\User;
 
 /*

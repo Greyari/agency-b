@@ -15,33 +15,64 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * The status moves of an invoice (spec §5.3): issue, mark paid, revise, discard. Each is one transaction that starts by locking
- * the invoice row, so two of them on one invoice cannot both read the old status. Locks per InvoiceBilling.
+ * ============================================================================
+ * Class InvoiceLifecycle
+ * ============================================================================
+ * Deskripsi: Mesin transisi status siklus hidup invoice (spec §5.3): `issue`
+ *            (draft -> sent), `markPaid` (sent -> paid), `revise` (sent -> void
+ *            + draft revisi baru), dan `discardDraft` (hapus draft atau pulihkan
+ *            versi induk bila revisi dibatalkan).
+ *
+ * ALUR KERJA (LIFECYCLE TRANSACTION FLOW):
+ * 1. Setiap transisi berjalan dalam satu `DB::transaction()` dan langsung mengunci
+ *    baris `Invoice` (`lockForUpdate()`) agar dua pemanggil bersamaan tidak membaca
+ *    status lama.
+ * 2. Pada `issue()`: seluruh validasi (baris item, total > 0, profil perusahaan,
+ *    rekening bank default, batas anti over-billing) dieksekusi SEBELUM meminta
+ *    nomor urut dari `DocumentNumbers` agar kegagalan tidak membakar nomor.
+ * ============================================================================
  */
 final class InvoiceLifecycle
 {
+    /**
+     * Inisialisasi layanan siklus hidup invoice.
+     *
+     * @param  InvoiceBilling  $billing  Layanan pengecekan batas penagihan & penguncian item
+     * @param  DocumentNumbers  $numbers  Alokator nomor urut dokumen tahunan
+     * @param  CompanyProfile  $profile  Layanan profil perusahaan untuk snapshot penerbitan
+     */
     public function __construct(
         private readonly InvoiceBilling $billing,
         private readonly DocumentNumbers $numbers,
         private readonly CompanyProfile $profile,
     ) {}
 
+    // ============================================================================
+    // 1. PENERBITAN, PELUNASAN, REVISI & PEMBATALAN DRAFT (TRANSITIONS)
+    // ============================================================================
+
     /**
-     * Draft to sent. A refusal must not burn a number, so everything that can refuse comes first and the number comes last; its
-     * counter row stays locked until the commit, and a rollback gives the number back.
+     * Menerbitkan draft invoice menjadi `sent`. Revisi mempertahankan nomor induknya
+     * meski tanggal berpindah bulan; hanya tanggal, jatuh tempo, bank, snapshot, dan
+     * penerbit yang ditulis baru.
      *
-     * A revision keeps the number it was born with, even when its date moved to another month: only the date, the due date, the
-     * bank, the snapshot and the issuer are written fresh.
+     * @param  Invoice  $invoice  Invoice berstatus `draft`
+     * @param  User  $by  Pengguna penerbit
+     * @return Invoice Invoice berstatus `sent` dengan `issue_snapshot`
+     *
+     * @throws ValidationException Jika syarat penerbitan tidak terpenuhi
      */
     public function issue(Invoice $invoice, User $by): Invoice
     {
         return DB::transaction(function () use ($invoice, $by) {
+            // [Tahap 1] Kunci invoice dan pastikan status masih draft
             $locked = $this->lock($invoice);
 
             if ($locked->status !== 'draft') {
                 $this->fail('status', 'Only a draft can be issued.');
             }
 
+            // [Tahap 2] Validasi keberadaan item tagihan, total positif, profil perusahaan, dan rekening bank
             $lines = $locked->lines()->get();
             $itemLines = $lines->whereNotNull('job_order_item_id');
 
@@ -65,10 +96,12 @@ final class InvoiceLifecycle
                 $this->fail('bank_account', "No default bank account for {$locked->currency}. An administrator adds one under Settings, Billing.");
             }
 
+            // [Tahap 3] Kunci item job sheet dan pastikan tidak terjadi over-billing
             $items = $this->billing->lockItems($itemLines->pluck('job_order_item_id')->all());
             // This invoice's own lines are in the sum already, because a draft counts.
             $this->billing->assertFits($items, [], null, 'lines');
 
+            // [Tahap 4] Sinkronkan qty/unit_price baris, alokasikan nomor (terakhir), dan bekukan snapshot
             $jobOrder = $locked->jobOrder;
             $client = $jobOrder->client()->withTrashed()->first();
             $vessel = $jobOrder->vessel()->withTrashed()->first();
@@ -113,18 +146,27 @@ final class InvoiceLifecycle
     }
 
     /**
-     * Sent to paid; there is no way back (a payments ledger is B11). A given date is stored as noon in Jakarta, which keeps it the
-     * same calendar day for a viewer within five hours either way.
+     * Menandai invoice berstatus `sent` menjadi `paid` (final). Tanggal bayar opsional
+     * disimpan pada pukul 12:00 WIB dan dikonversi ke UTC agar hari kalender stabil.
+     *
+     * @param  Invoice  $invoice  Invoice berstatus `sent`
+     * @param  string|null  $paidAt  Tanggal pembayaran `Y-m-d` (atau null untuk sekarang)
+     * @param  User  $by  Pengguna pencatat pelunasan
+     * @return Invoice Invoice berstatus `paid`
+     *
+     * @throws ValidationException Jika status bukan `sent` atau tanggal tidak valid
      */
     public function markPaid(Invoice $invoice, ?string $paidAt, User $by): Invoice
     {
         return DB::transaction(function () use ($invoice, $paidAt, $by) {
+            // [Tahap 1] Kunci invoice dan verifikasi status sent
             $locked = $this->lock($invoice);
 
             if ($locked->status !== 'sent') {
                 $this->fail('status', 'Only a sent invoice can be marked paid.');
             }
 
+            // [Tahap 2] Validasi rentang tanggal bayar terhadap tanggal invoice dan hari ini (WIB)
             if ($paidAt !== null) {
                 if ($paidAt < $locked->invoice_date->toDateString()) {
                     $this->fail('paidAt', 'The payment date cannot be before the invoice date.');
@@ -135,6 +177,7 @@ final class InvoiceLifecycle
                 }
             }
 
+            // [Tahap 3] Simpan status paid dan catat audit trail
             $locked->status = 'paid';
             $locked->paid_at = $paidAt === null ? now() : Carbon::parse($paidAt.' 12:00:00', DocumentNumbers::TIMEZONE)->utc();
             $locked->updated_by = $by->name;
@@ -147,13 +190,20 @@ final class InvoiceLifecycle
     }
 
     /**
-     * A sent invoice is never edited: this version goes void with the reason, and a new draft carries the same number with the next
-     * revision and a copy of the lines. What only an issue writes (due date, bank, issuer, snapshot) starts empty. Billed does not
-     * move: the draft bills what the void version no longer does. Emptying that draft is how an invoice is cancelled.
+     * Merevisi invoice berstatus `sent`: menandai versi lama sebagai `void` beserta alasan,
+     * lalu membuat draft baru dengan nomor induk sama, `revision + 1`, dan salinan baris.
+     *
+     * @param  Invoice  $invoice  Invoice berstatus `sent`
+     * @param  string  $reason  Alasan revisi
+     * @param  User  $by  Pengguna pembuat revisi
+     * @return Invoice Draft revisi baru
+     *
+     * @throws ValidationException Jika invoice berstatus `paid` atau bukan `sent`
      */
     public function revise(Invoice $invoice, string $reason, User $by): Invoice
     {
         return DB::transaction(function () use ($invoice, $reason, $by) {
+            // [Tahap 1] Kunci invoice dan pastikan status sent (paid tidak dapat direvisi)
             $locked = $this->lock($invoice);
 
             if ($locked->status === 'paid') {
@@ -164,12 +214,14 @@ final class InvoiceLifecycle
                 $this->fail('status', 'Only a sent invoice can be revised.');
             }
 
+            // [Tahap 2] Kunci item terkait dan void-kan invoice versi saat ini
             $lines = $locked->lines()->get();
             $this->billing->lockItems($lines->whereNotNull('job_order_item_id')->pluck('job_order_item_id')->all());
 
             $locked->updated_by = $by->name;
             $locked->update(['status' => 'void', 'voided_at' => now(), 'void_reason' => $reason]);
 
+            // [Tahap 3] Buat draft revisi baru yang menyalin seluruh baris dari versi sebelumnya
             $draft = new Invoice([
                 ...$locked->only(['job_order_id', 'type', 'currency', 'invoice_date', 'notes']),
                 'status' => 'draft',
@@ -195,13 +247,18 @@ final class InvoiceLifecycle
     }
 
     /**
-     * Deletes a draft, for good. Discarding a revision draft gives the previous version back as `sent`, untouched but for the void
-     * fields. While the revision was open its portion may have gone on another invoice, or the price may have dropped, and restoring
-     * blindly would over-bill: then this refuses, naming the items, and nothing changes.
+     * Menghapus draft secara permanen. Bila draft tersebut adalah revisi, invoice induknya
+     * dipulihkan kembali ke status `sent` setelah memastikan tidak terjadi over-billing.
+     *
+     * @param  Invoice  $invoice  Draft invoice target
+     * @param  User  $by  Pengguna penghapus draft
+     *
+     * @throws ValidationException Jika bukan draft atau pemulihan induk memicu over-billing
      */
     public function discardDraft(Invoice $invoice, User $by): void
     {
         DB::transaction(function () use ($invoice, $by) {
+            // [Tahap 1] Kunci draft dan invoice induk (urut ID untuk mencegah deadlock)
             $rows = Invoice::whereIn('id', array_filter([$invoice->id, $invoice->revises_invoice_id]))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $draft = $rows->get($invoice->id) ?? throw (new ModelNotFoundException)->setModel(Invoice::class, [$invoice->id]);
 
@@ -215,6 +272,7 @@ final class InvoiceLifecycle
                 $this->fail('invoice', 'The previous version of this draft is not void, so it cannot be restored.');
             }
 
+            // [Tahap 2] Verifikasi porsi baris invoice induk masih muat sebelum dipulihkan
             if ($parent !== null) {
                 $parentLines = $parent->lines()->whereNotNull('job_order_item_id')->get();
 
@@ -225,6 +283,7 @@ final class InvoiceLifecycle
                 $this->billing->assertFits($this->billing->lockItems(array_keys($amounts)), $amounts, $draft->id, 'invoice');
             }
 
+            // [Tahap 3] Hapus draft beserta barisnya, lalu pulihkan induk ke sent bila ada
             $draft->lines()->get()->each->delete();
             $draft->delete();
 
@@ -237,11 +296,27 @@ final class InvoiceLifecycle
         });
     }
 
+    // ============================================================================
+    // 2. HELPER PENGUNCIAN & ERROR VALIDASI (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Mengunci baris `Invoice` dengan `FOR UPDATE`.
+     *
+     * @param  Invoice  $invoice  Invoice target
+     * @return Invoice Instance invoice terkunci
+     */
     private function lock(Invoice $invoice): Invoice
     {
         return Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
     }
 
+    /**
+     * Melempar `ValidationException` untuk satu kunci field.
+     *
+     * @param  string  $key  Kunci field validasi
+     * @param  string  $message  Pesan kesalahan
+     */
     private function fail(string $key, string $message): never
     {
         throw ValidationException::withMessages([$key => [$message]]);

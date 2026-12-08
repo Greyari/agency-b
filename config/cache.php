@@ -1,5 +1,14 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/cache.php
+ *
+ * @description Konfigurasi penyimpanan cache aplikasi dan prefiks kunci cache.
+ * ============================================================================
+ */
+
 use Illuminate\Support\Str;
 
 return [

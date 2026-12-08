@@ -9,24 +9,59 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * The company printed at the top of every invoice. Every signed-in role reads it; writing needs `settings.billing`. Issuing freezes
- * a copy on the invoice, so a change here never rewrites an invoice that has gone out.
+ * ============================================================================
+ * Class CompanyProfileController
+ * ============================================================================
+ * Deskripsi: Controller pembacaan dan pembaruan profil perusahaan yang dicetak
+ *            pada header invoice. Semua role terautentikasi dapat membaca;
+ *            pembaruan memerlukan kapabilitas `settings.billing`. Perubahan tidak
+ *            mengubah invoice terbit karena PDF membaca `issue_snapshot`.
+ *
+ * ALUR KERJA (REQUEST FLOW):
+ * 1. `show()`   : Mengembalikan seluruh field profil perusahaan.
+ * 2. `update()` : Memvalidasi field terkirim (parsial, bersih dari NUL/UTF-8 rusak),
+ *                 menyimpan melalui `CompanyProfile::put()`, dan mencatat audit admin.
+ * ============================================================================
  */
 class CompanyProfileController extends Controller
 {
-    /** PostgreSQL refuses a NUL byte in text and invalid UTF-8 in any string; the `u` flag makes the second one fail here too. */
+    // ============================================================================
+    // 1. KONSTANTA & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** PostgreSQL menolak byte NUL pada text dan UTF-8 tidak valid; flag `u` menegakkannya di validasi. */
     private const CLEAN_TEXT = 'regex:/^[^\x00]*$/u';
 
+    /**
+     * Inisialisasi controller dengan layanan profil perusahaan.
+     *
+     * @param  CompanyProfile  $profile  Layanan penyimpanan profil perusahaan
+     */
     public function __construct(private readonly CompanyProfile $profile) {}
 
+    // ============================================================================
+    // 2. ENDPOINT PROFIL PERUSAHAAN (HTTP HANDLERS)
+    // ============================================================================
+
+    /**
+     * Menampilkan profil perusahaan saat ini.
+     *
+     * @return JsonResponse Respons JSON `{ data: ... }`
+     */
     public function show(): JsonResponse
     {
         return response()->json(['data' => $this->profile->get()]);
     }
 
-    /** Partial: a field that is not sent keeps its value, and '' or null clears it. Keys that are not fields are ignored. */
+    /**
+     * Memperbarui profil perusahaan secara parsial dan mencatat diff perubahan ke audit admin.
+     *
+     * @param  Request  $request  Payload parsial field profil
+     * @return JsonResponse Respons JSON `{ data: ... }` terbaru
+     */
     public function update(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi hanya field resmi yang dikirimkan oleh klien
         $rules = [
             'name' => ['nullable', 'string', 'max:255', self::CLEAN_TEXT],
             'address' => ['nullable', 'string', 'max:1000', self::CLEAN_TEXT],
@@ -38,6 +73,7 @@ class CompanyProfileController extends Controller
         $sent = array_intersect_key($rules, $request->all());
         $data = $sent === [] ? [] : $request->validate($sent);
 
+        // [Tahap 2] Simpan perubahan dan catat ke log audit admin bila ada selisih
         $pairs = $this->profile->put($data, $request->user()?->email);
 
         if ($pairs !== []) {

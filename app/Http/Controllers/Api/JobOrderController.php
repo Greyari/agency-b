@@ -24,20 +24,57 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * The job-order board: enquiry → ongoing → departed (or lost). Vessels are
- * find-or-created locally by name at entry; clients are local (self-contained).
+ * ============================================================================
+ * Class JobOrderController
+ * ============================================================================
+ * Deskripsi: Controller papan job order (`enquiry` -> `ongoing` -> `departed`
+ *            atau `lost`). Kapal dicari/dibuat otomatis secara lokal berdasarkan
+ *            nama saat pembuatan; klien berasal dari tabel `clients` lokal.
+ *
+ * ALUR KERJA (REQUEST FLOW):
+ * 1. `index()` / `show()` / `billingSummary()` : Daftar papan (dengan `billing_status`),
+ *    mode compact untuk dropdown, detail job order, dan ringkasan penagihan.
+ * 2. `store()`         : Tentukan mata uang bawaan klien, find-or-create kapal race-safe,
+ *                        dan buat job order dalam `DB::transaction` (agar kegagalan
+ *                        tidak membakar nomor JO).
+ * 3. `update()`        : Pembaruan parsial dengan penguncian baris saat mengubah `currency`.
+ * 4. `setStatus()` / `addFollowUp()` / `destroy()` / `picOptions()` : Transisi status,
+ *                        catatan follow-up, soft-delete aman, dan opsi dropdown PIC.
+ * ============================================================================
  */
 class JobOrderController extends Controller
 {
     use ChecksCostVisibility;
     use ParsesLookupParams;
 
-    public function __construct(private readonly InvoiceBilling $billing) {}
+    // ============================================================================
+    // 1. KONSTANTA PEMETAAN FIELD & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Peta kunci camelCase request -> kolom snake_case (`picInternal` read-only sejak B3). */
+    private const FIELDS = [
+        'vesselName' => 'vessel_name', 'ownerId' => 'owner_id', 'ownerName' => 'owner_name',
+        'eta' => 'eta', 'etd' => 'etd', 'ata' => 'ata', 'atd' => 'atd',
+        'location' => 'location', 'superintendent' => 'superintendent', 'notes' => 'notes',
+        'marketingPicId' => 'marketing_pic_id', 'opsPicId' => 'ops_pic_id', 'currency' => 'currency',
+    ];
 
     /**
-     * `status` takes one status or a comma list (`ongoing,departed`). `compact=1` skips the follow-ups, counts and
-     * billing status the board needs, which a dropdown does not. `ids` returns exactly those calls,
-     * whatever their status, so a dropdown can label a saved value that is not on its current page.
+     * Inisialisasi controller dengan layanan ringkasan & status penagihan.
+     *
+     * @param  InvoiceBilling  $billing  Layanan ringkasan dan status billing job order
+     */
+    public function __construct(private readonly InvoiceBilling $billing) {}
+
+    // ============================================================================
+    // 2. ENDPOINT BACA PAPAN, DETAIL & RINGKASAN PENAGIHAN (READ HANDLERS)
+    // ============================================================================
+
+    /**
+     * Menampilkan daftar job order berhalaman (mode papan lengkap atau `compact=1` untuk dropdown).
+     *
+     * @param  Request  $request  Filter (`status`, `search`, `ids`, `compact`, `perPage`, `page`)
+     * @return JsonResponse Paginator job order
      */
     public function index(Request $request): JsonResponse
     {
@@ -71,67 +108,56 @@ class JobOrderController extends Controller
     }
 
     /**
-     * What a board row carries. The list and the answer to a new follow-up use the same set, because the SPA puts
-     * either into the detail dialog: the PIC names must survive it.
+     * Menampilkan detail satu job order dalam format baris papan lengkap.
+     * `GET /api/v1/job-orders/{jobOrder}`.
      *
-     * @return list<string>
+     * @param  JobOrder  $jobOrder  Model job order target
+     * @return JsonResponse Respons JSON `{ data: ... }`
      */
-    private function boardRelations(): array
-    {
-        return ['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'];
-    }
-
-    /** A board row: the relations above plus the two counts the SPA reads to show the currency lock (`currencyLocked()`). */
-    private function boardQuery(): Builder
-    {
-        return JobOrder::query()->with($this->boardRelations())->withCount(['items', 'invoices']);
-    }
-
-    /**
-     * Sets `billing_status` for output, with one call however many rows there are.
-     *
-     * @param  JobOrder|Collection<int, JobOrder>  $rows
-     * @return JobOrder|Collection<int, JobOrder>
-     */
-    private function withBillingStatus(JobOrder|Collection $rows): JobOrder|Collection
-    {
-        $models = $rows instanceof JobOrder ? collect([$rows]) : $rows;
-        $statuses = $this->billing->statusesFor($models->pluck('id')->all());
-
-        $models->each(fn (JobOrder $row) => $row->setAttribute('billing_status', $statuses[$row->id]));
-
-        return $rows;
-    }
-
-    /** GET /api/v1/job-orders/{jobOrder} — one job order in the shape of a board row (the detail page). */
     public function show(JobOrder $jobOrder): JsonResponse
     {
         return response()->json(['data' => $this->withBillingStatus($this->boardQuery()->findOrFail($jobOrder->id))]);
     }
 
     /**
-     * GET /api/v1/job-orders/{jobOrder}/billing-summary — what has been billed, invoiced and paid, per item and per category,
-     * and the invoices of the job order. One answer for the job order card and the invoice builder (InvoiceBilling::summary).
-     * Cost and profit are in it only for a role that holds `costs.view`.
+     * Menampilkan ringkasan penagihan, kategori, item, dan daftar invoice job order.
+     * `GET /api/v1/job-orders/{jobOrder}/billing-summary` (`cost` & `profit` hanya untuk `costs.view`).
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  JobOrder  $jobOrder  Model job order target
+     * @return JsonResponse Respons JSON `{ data: ... }`
      */
     public function billingSummary(Request $request, JobOrder $jobOrder): JsonResponse
     {
         return response()->json(['data' => $this->billing->summary($jobOrder, $this->canSeeCosts($request))]);
     }
 
+    // ============================================================================
+    // 3. ENDPOINT TULIS, STATUS, FOLLOW-UP & HAPUS (WRITE HANDLERS)
+    // ============================================================================
+
+    /**
+     * Membuat job order baru sekaligus mencari/membuat kapal lokal dan menerbitkan nomor JO.
+     *
+     * @param  Request  $request  Payload camelCase job order baru
+     * @return JsonResponse Respons JSON `{ data: ... }` (201 Created)
+     */
     public function store(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi payload dan tetapkan mata uang bawaan dari klien (default USD)
         $data = $this->validatePayload($request);
 
         // The client's default currency unless the caller chose one: one currency per job order (B3).
         $data['currency'] ??= Client::find($data['owner_id'] ?? null)?->default_currency ?? 'USD';
 
+        // [Tahap 2] Cari atau buat entitas kapal secara race-safe
         $vessel = $this->findOrCreateVessel(
             trim($data['vessel_name']),
             $request->input('flag') ?: null,
             $request->input('grt') ?: null,
         );
 
+        // [Tahap 3] Simpan job order dalam DB::transaction agar gagal simpan tidak membakar nomor JO
         // A transaction, so a failed insert gives its JO number back (see JobOrder::booted). A new job order has no
         // invoice: what is done for it goes on its job sheet, and Finance invoices from that (B5 removed the automatic draft).
         $jobOrder = DB::transaction(function () use ($data, $vessel, $request) {
@@ -148,32 +174,21 @@ class JobOrderController extends Controller
     }
 
     /**
-     * Find-or-create the local vessel by case-insensitive name. Race-safe
-     * against the agency_vessels_name_unique functional index: on a concurrent
-     * insert we re-read the row the other request created.
+     * Memperbarui header job order secara parsial (mengunci baris jika `currency` berubah).
+     *
+     * @param  Request  $request  Payload pembaruan camelCase
+     * @param  JobOrder  $jobOrder  Model job order target
+     * @return JsonResponse Respons JSON `{ data: ... }` terbaru
      */
-    private function findOrCreateVessel(string $name, ?string $flag, ?string $grt): AgencyVessel
-    {
-        $find = fn () => AgencyVessel::whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->first();
-
-        if ($existing = $find()) {
-            return $existing;
-        }
-
-        try {
-            return AgencyVessel::create(['name' => $name, 'flag' => $flag, 'grt' => $grt]);
-        } catch (UniqueConstraintViolationException) {
-            return $find() ?? throw new \RuntimeException('Vessel lookup failed after unique violation.');
-        }
-    }
-
     public function update(Request $request, JobOrder $jobOrder): JsonResponse
     {
+        // [Tahap 1] Validasi payload parsial (nama kapal hanya diubah dari halaman kapal)
         $data = $this->validatePayload($request, $jobOrder);
         unset($data['vessel_name']); // vessel is fixed once created; rename via vessels page
 
         $currencyChanges = array_key_exists('currency', $data) && $data['currency'] !== $jobOrder->currency;
 
+        // [Tahap 2] Kunci baris jika mata uang berubah lalu simpan pembaruan
         DB::transaction(function () use ($request, $jobOrder, $data, $currencyChanges) {
             if ($currencyChanges) {
                 // The row lock serialises this check with adding a job sheet item or a first invoice (JobOrderItemController::store
@@ -197,7 +212,11 @@ class JobOrderController extends Controller
     }
 
     /**
-     * POST /api/v1/job-orders/{jobOrder}/status — { status } lifecycle move.
+     * Memindahkan status siklus hidup job order (`POST /api/v1/job-orders/{jobOrder}/status`).
+     *
+     * @param  Request  $request  Payload `{ status }`
+     * @param  JobOrder  $jobOrder  Model job order target
+     * @return JsonResponse Respons JSON `{ data: ... }`
      */
     public function setStatus(Request $request, JobOrder $jobOrder): JsonResponse
     {
@@ -210,7 +229,11 @@ class JobOrderController extends Controller
     }
 
     /**
-     * POST /api/v1/job-orders/{jobOrder}/follow-ups — { date, note }.
+     * Menambahkan catatan tindak lanjut baru ke job order (`POST /api/v1/job-orders/{jobOrder}/follow-ups`).
+     *
+     * @param  Request  $request  Payload `{ date, note }`
+     * @param  JobOrder  $jobOrder  Model job order target
+     * @return JsonResponse Respons JSON baris papan terbaru (201 Created)
      */
     public function addFollowUp(Request $request, JobOrder $jobOrder): JsonResponse
     {
@@ -231,9 +254,10 @@ class JobOrderController extends Controller
     }
 
     /**
-     * DELETE (Admin) — soft delete, only for a call with no invoice at all (even an empty draft: delete it first; a void
-     * version is history) and no job sheet items. The row lock makes the check final: adding an item or an invoice takes
-     * the same lock.
+     * Menghapus job order secara soft-delete bila tidak memiliki invoice maupun item job sheet.
+     *
+     * @param  JobOrder  $jobOrder  Model job order target
+     * @return Response|JsonResponse 204 No Content atau 422 jika memiliki invoice/item
      */
     public function destroy(JobOrder $jobOrder): Response|JsonResponse
     {
@@ -259,8 +283,11 @@ class JobOrderController extends Controller
     }
 
     /**
-     * GET /api/v1/job-orders/pic-options — the people a job order can name as marketing or ops PIC: id and name,
-     * nothing else. Active accounts only, except `ids`, which labels a saved PIC even after deactivation.
+     * Mengembalikan daftar pengguna (`id`, `name`) untuk dropdown pilihan Marketing/Ops PIC.
+     * `GET /api/v1/job-orders/pic-options`.
+     *
+     * @param  Request  $request  Parameter `ids`, `search`, `perPage`, `page`
+     * @return JsonResponse Paginator opsi PIC
      */
     public function picOptions(Request $request): JsonResponse
     {
@@ -284,22 +311,80 @@ class JobOrderController extends Controller
         return response()->json($query->orderBy('name')->orderBy('id')->paginate($this->perPage($request, 20)));
     }
 
-    /** Request key → column. picInternal is not here: the old free-text PIC is read-only since B3. */
-    private const FIELDS = [
-        'vesselName' => 'vessel_name', 'ownerId' => 'owner_id', 'ownerName' => 'owner_name',
-        'eta' => 'eta', 'etd' => 'etd', 'ata' => 'ata', 'atd' => 'atd',
-        'location' => 'location', 'superintendent' => 'superintendent', 'notes' => 'notes',
-        'marketingPicId' => 'marketing_pic_id', 'opsPicId' => 'ops_pic_id', 'currency' => 'currency',
-    ];
+    // ============================================================================
+    // 4. HELPER QUERY, VESSEL & VALIDASI PAYLOAD (PRIVATE HELPERS)
+    // ============================================================================
 
     /**
-     * Partial on update: only the keys the request carries are validated and written. An explicit null or '' clears
-     * a field; a key that is not sent keeps its value (the header PUT used to blank every field it omitted).
+     * Relasi standar yang dibawa oleh baris papan job order dan dialog detail.
      *
-     * @return array<string, mixed>
+     * @return list<string>
+     */
+    private function boardRelations(): array
+    {
+        return ['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'];
+    }
+
+    /**
+     * Query dasar papan job order lengkap dengan relasi dan hitungan kunci mata uang.
+     *
+     * @return Builder<JobOrder>
+     */
+    private function boardQuery(): Builder
+    {
+        return JobOrder::query()->with($this->boardRelations())->withCount(['items', 'invoices']);
+    }
+
+    /**
+     * Menyisipkan atribut `billing_status` secara batch pada satu model atau koleksi job order.
+     *
+     * @param  JobOrder|Collection<int, JobOrder>  $rows  Model atau koleksi job order
+     * @return JobOrder|Collection<int, JobOrder> Model atau koleksi dengan `billing_status`
+     */
+    private function withBillingStatus(JobOrder|Collection $rows): JobOrder|Collection
+    {
+        $models = $rows instanceof JobOrder ? collect([$rows]) : $rows;
+        $statuses = $this->billing->statusesFor($models->pluck('id')->all());
+
+        $models->each(fn (JobOrder $row) => $row->setAttribute('billing_status', $statuses[$row->id]));
+
+        return $rows;
+    }
+
+    /**
+     * Mencari atau membuat kapal lokal secara case-insensitive dan aman terhadap race condition.
+     *
+     * @param  string  $name  Nama kapal tertrim
+     * @param  string|null  $flag  Bendera kapal
+     * @param  string|null  $grt  Gross tonnage kapal
+     * @return AgencyVessel Model kapal terkait
+     */
+    private function findOrCreateVessel(string $name, ?string $flag, ?string $grt): AgencyVessel
+    {
+        $find = fn () => AgencyVessel::whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->first();
+
+        if ($existing = $find()) {
+            return $existing;
+        }
+
+        try {
+            return AgencyVessel::create(['name' => $name, 'flag' => $flag, 'grt' => $grt]);
+        } catch (UniqueConstraintViolationException) {
+            return $find() ?? throw new \RuntimeException('Vessel lookup failed after unique violation.');
+        }
+    }
+
+    /**
+     * Memetakan dan memvalidasi payload camelCase (parsial saat update), mengonversi ATA/ATD
+     * ke UTC, serta memastikan tanggal keberangkatan tidak mendahului tanggal kedatangan.
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  JobOrder|null  $current  Model saat ini (saat update)
+     * @return array<string, mixed> Data kolom snake_case tervalidasi
      */
     private function validatePayload(Request $request, ?JobOrder $current = null): array
     {
+        // [Tahap 1] Petakan field camelCase yang dikirim dan normalisasi '' -> null
         $input = $request->all();
         $merge = [];
 
@@ -316,6 +401,7 @@ class JobOrderController extends Controller
 
         $request->merge($merge);
 
+        // [Tahap 2] Validasi aturan tipe (uuid/integer sebelum exists untuk mencegah 500 di PostgreSQL)
         $rules = [
             'vessel_name' => [$current === null ? 'required' : 'sometimes', 'string', 'max:255'],
             // The type rule (uuid, integer) stays before `exists`: Laravel never runs `exists` once an earlier rule failed,
@@ -341,6 +427,7 @@ class JobOrderController extends Controller
 
         $data = $request->validate($rules);
 
+        // [Tahap 3] Konversi ATA/ATD ke UTC dan pastikan ETD >= ETA serta ATD >= ATA
         // ATA/ATD are instants. The column has no zone and the app runs in UTC, so a value sent with an offset
         // (+07:00) is converted, not stored as the wall time it names (which would be 7 hours late).
         foreach (['ata', 'atd'] as $field) {
@@ -355,7 +442,17 @@ class JobOrderController extends Controller
         return $data;
     }
 
-    /** Departure may not precede arrival, judged on what the job order will hold after this write. */
+    /**
+     * Memastikan tanggal akhir (`$to`) tidak mendahului tanggal awal (`$from`) pada state hasil edit.
+     *
+     * @param  array<string, mixed>  $data  Data masukan tervalidasi
+     * @param  JobOrder|null  $current  Model saat ini
+     * @param  string  $from  Nama kolom awal
+     * @param  string  $to  Nama kolom akhir
+     * @param  string  $message  Pesan validasi bila melanggar
+     *
+     * @throws ValidationException Jika `$to < $from`
+     */
     private function assertNotBefore(array $data, ?JobOrder $current, string $from, string $to, string $message): void
     {
         if (! array_key_exists($from, $data) && ! array_key_exists($to, $data)) {

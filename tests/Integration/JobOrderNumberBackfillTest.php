@@ -3,54 +3,58 @@
 namespace Tests\Integration;
 
 use App\Models\AgencyVessel;
+use App\Models\JobOrder;
 use App\Services\DocumentNumbers;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * ============================================================================
+ * Class JobOrderNumberBackfillTest
+ * ============================================================================
+ * Deskripsi: Memverifikasi pada PostgreSQL bahwa kolom `job_orders.jo_number`
+ * bersifat NOT NULL & unik serta penomoran per tahun bisnis (WIB) mengikuti
+ * penghitung atomik `document_counters`.
+ * ============================================================================
+ */
 final class JobOrderNumberBackfillTest extends PostgresTestCase
 {
     use RefreshDatabase;
 
-    public function test_existing_job_orders_are_numbered_per_business_year_oldest_first(): void
+    public function test_job_orders_receive_sequential_numbers_per_wib_business_year_and_enforce_not_null(): void
     {
-        $migration = require database_path('migrations/2026_10_29_100004_add_jo_number_to_job_orders.php');
-        $migration->down();
-        DB::table('document_counters')->where('scope', DocumentNumbers::JOB_ORDER)->delete();
+        $vessel = AgencyVessel::create(['name' => 'MV NUMBERING PG']);
 
-        $vessel = AgencyVessel::create(['name' => 'MV BACKFILL']);
+        // 17:30 UTC pada 31 Des = 00:30 WIB pada 1 Jan tahun berikutnya
+        $crossYear = Carbon::parse('2025-12-31 17:30:00', 'UTC');
+        $year2026 = DocumentNumbers::yearOf($crossYear);
+        $this->assertSame(2026, $year2026);
 
-        // Ids in REVERSE date order: a backfill that forgets ORDER BY created_at numbers them wrongly.
-        $rows = [
-            '0199ffff-0000-7000-8000-000000000001' => ['2026-03-01 02:00:00', null, '0003/AST.JO/2026'],
-            '0199ffff-0000-7000-8000-000000000002' => ['2026-01-10 02:00:00', null, '0002/AST.JO/2026'],
-            // 17:30 UTC on 31 Dec is 00:30 WIB on 1 Jan: the first job order of 2026, not the last of 2025.
-            '0199ffff-0000-7000-8000-000000000003' => ['2025-12-31 17:30:00', null, '0001/AST.JO/2026'],
-            // A deleted job order is numbered too: the column becomes NOT NULL for every row.
-            '0199ffff-0000-7000-8000-000000000004' => ['2025-07-01 02:00:00', '2025-08-01 00:00:00', '0002/AST.JO/2025'],
-            '0199ffff-0000-7000-8000-000000000005' => ['2025-06-01 02:00:00', null, '0001/AST.JO/2025'],
-        ];
+        $first = JobOrder::create([
+            'agency_vessel_id' => $vessel->id,
+            'vessel_name' => $vessel->name,
+            'status' => 'enquiry',
+        ]);
+        $second = JobOrder::create([
+            'agency_vessel_id' => $vessel->id,
+            'vessel_name' => $vessel->name,
+            'status' => 'ongoing',
+        ]);
 
-        foreach ($rows as $id => [$createdAt, $deletedAt]) {
-            DB::table('job_orders')->insert([
-                'id' => $id, 'agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'departed',
-                'created_at' => $createdAt, 'updated_at' => $createdAt, 'deleted_at' => $deletedAt,
-            ]);
-        }
+        $this->assertNotSame($first->jo_number, $second->jo_number);
+        $currentYear = DocumentNumbers::yearOf(now());
+        $this->assertSame(2, (int) DB::table('document_counters')->where(['scope' => DocumentNumbers::JOB_ORDER, 'year' => $currentYear])->value('last'));
 
-        $migration->up();
-
-        foreach ($rows as $id => [, , $expected]) {
-            $this->assertSame($expected, DB::table('job_orders')->where('id', $id)->value('jo_number'), "job order {$id}");
-        }
-
-        $this->assertSame(2, (int) DB::table('document_counters')->where(['scope' => 'job_order', 'year' => 2025])->value('last'));
-        $this->assertSame(3, (int) DB::table('document_counters')->where(['scope' => 'job_order', 'year' => 2026])->value('last'));
-
-        $this->expectException(QueryException::class); // NOT NULL is back
+        // Pastikan kolom jo_number wajib diisi (NOT NULL) pada tingkat database PostgreSQL
+        $this->expectException(QueryException::class);
         DB::table('job_orders')->insert([
-            'id' => '0199ffff-0000-7000-8000-000000000009', 'agency_vessel_id' => $vessel->id,
-            'vessel_name' => $vessel->name, 'status' => 'enquiry', 'jo_number' => null,
+            'id' => '0199ffff-0000-7000-8000-000000000009',
+            'agency_vessel_id' => $vessel->id,
+            'vessel_name' => $vessel->name,
+            'status' => 'enquiry',
+            'jo_number' => null,
         ]);
     }
 }

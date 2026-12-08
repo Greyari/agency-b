@@ -4,14 +4,40 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
+/**
+ * ============================================================================
+ * Migration: CreateServiceCatalogTables
+ * ============================================================================
+ * Deskripsi: Membuat tabel kategori dan katalog layanan agensi:
+ * `invoice_line_categories`, `service_items`, dan `service_item_prices`.
+ *
+ * ALUR KERJA (MIGRATION FLOW):
+ * 1. Buat tabel `invoice_line_categories` untuk pengelompokan biaya/layanan.
+ * 2. Buat tabel `service_items` untuk definisi layanan dan metode penetapan harga.
+ * 3. Buat tabel `service_item_prices` untuk tarif umum dan tarif khusus klien.
+ * ============================================================================
+ */
 return new class extends Migration
 {
-    /** B4: the service catalog. Items say what is sold and how it is priced; prices say what it costs, when, for whom. */
+    // ========================================================================
+    // 1. EKSEKUSI MIGRASI (UP)
+    // ========================================================================
+
+    /**
+     * Menjalankan migrasi pembuatan tabel kategori dan katalog layanan.
+     */
     public function up(): void
     {
+        // [Tahap 1] Kategori lini layanan / tagihan
+        Schema::create('invoice_line_categories', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->string('name')->unique();
+            $table->timestamps();
+        });
+
+        // [Tahap 2] Master item layanan agensi
         Schema::create('service_items', function (Blueprint $table) {
             $table->uuid('id')->primary();
-            // Indexed: PostgreSQL never indexes a foreign key itself, and the category delete guard looks items up by it.
             $table->foreignUuid('category_id')->index()->constrained('invoice_line_categories')->restrictOnDelete();
             $table->string('code')->unique();
             $table->string('name');
@@ -24,10 +50,11 @@ return new class extends Migration
             $table->timestamps();
         });
 
+        // [Tahap 3] Daftar harga layanan berlaku berdasarkan klien, mata uang, dan tanggal efektif
         Schema::create('service_item_prices', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->foreignUuid('service_item_id')->constrained('service_items')->cascadeOnDelete();
-            // NULL = the general price, valid for every client. Indexed for the client delete guard and the merge command.
+            // NULL menandakan tarif umum yang berlaku untuk semua klien
             $table->foreignUuid('client_id')->nullable()->index()->constrained('clients')->restrictOnDelete();
             $table->string('currency', 3);
             $table->decimal('unit_price', 15, 2)->nullable();
@@ -43,9 +70,17 @@ return new class extends Migration
         });
     }
 
+    // ========================================================================
+    // 2. ROLLBACK MIGRASI (DOWN)
+    // ========================================================================
+
+    /**
+     * Menghapus tabel harga layanan, item layanan, dan kategori dalam urutan terbalik.
+     */
     public function down(): void
     {
         Schema::dropIfExists('service_item_prices');
         Schema::dropIfExists('service_items');
+        Schema::dropIfExists('invoice_line_categories');
     }
 };

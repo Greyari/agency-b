@@ -1,5 +1,14 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/mail.php
+ *
+ * @description Konfigurasi pengiriman surel dan alamat pengirim default aplikasi.
+ * ============================================================================
+ */
+
 return [
 
     /*

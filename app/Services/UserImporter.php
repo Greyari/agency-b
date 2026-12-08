@@ -11,18 +11,30 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Creates accounts from the rows of an uploaded sheet: name, email, role, optional phone.
+ * ============================================================================
+ * Class UserImporter
+ * ============================================================================
+ * Deskripsi: Layanan impor massal akun operator dari spreadsheet (`name`, `email`,
+ *            `role`, dan opsional `phone`). Mendukung mode pratinjau (`dryRun`)
+ *            dan pembuatan transaksi atomik dengan password sementara unik.
  *
- * - Header names are matched loosely (E-mail / email / Email address …) and in any order; extra columns are ignored.
- * - An address that already belongs to an account, or repeats inside the file, is reported and skipped — an import
- *   never updates or duplicates anyone.
- * - A preview (dry run) validates every row exactly as the commit will and writes nothing.
- * - The accepted rows are created in ONE transaction, each with its own temporary password and
- *   must_change_password set; those passwords are returned once, to the administrator, and recorded nowhere.
+ * ALUR KERJA (SPREADSHEET IMPORT FLOW):
+ * 1. `splitHeader()` : Mencocokkan kolom header secara fleksibel via alias dan
+ *                      membatasi maksimal `UserAdmin::MAX_ROWS` (500 baris).
+ * 2. Validasi baris  : Memvalidasi format field, menolak email yang sudah ada
+ *                      di database, dan menolak email duplikat di dalam file.
+ * 3. `create()`      : Jika bukan `dryRun`, membuat seluruh akun valid dalam satu
+ *                      transaksi dengan `must_change_password = true`, mengembalikan
+ *                      `temporaryPassword` satu kali kepada admin, dan mencatat audit.
+ * ============================================================================
  */
 class UserImporter
 {
-    /** header text (lower-cased, letters only) → canonical column */
+    // ============================================================================
+    // 1. KONSTANTA ALIAS HEADER & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Peta nama kolom header (huruf kecil tanpa tanda baca) ke nama kolom kanonik. */
     private const ALIASES = [
         'name' => 'name', 'fullname' => 'name', 'displayname' => 'name',
         'email' => 'email', 'emailaddress' => 'email', 'mail' => 'email',
@@ -30,14 +42,30 @@ class UserImporter
         'phone' => 'phone', 'telephone' => 'phone', 'mobile' => 'phone', 'phonenumber' => 'phone',
     ];
 
+    /**
+     * Inisialisasi layanan impor dengan helper administrasi pengguna.
+     *
+     * @param  UserAdmin  $admin  Layanan pencatat audit pembuatan akun
+     */
     public function __construct(private readonly UserAdmin $admin) {}
 
+    // ============================================================================
+    // 2. EKSEKUTOR IMPOR PUBLIK (PUBLIC API)
+    // ============================================================================
+
     /**
-     * @param  array<int, list<string>>  $sheet  line number => cells, header first (see SpreadsheetRows)
+     * Memvalidasi seluruh baris spreadsheet dan membuat akun baru bila `$dryRun = false`.
+     *
+     * @param  array<int, list<string>>  $sheet  Baris bernomor 1-based dengan header di awal (`SpreadsheetRows`)
+     * @param  bool  $dryRun  True untuk pratinjau tanpa menulis ke database
+     * @param  User  $actor  Administrator pengimpor
      * @return array{summary: array<string, int>, rows: list<array<string, mixed>>}
+     *
+     * @throws ValidationException Jika file kosong, kolom wajib hilang, atau melebihi batas baris
      */
     public function run(array $sheet, bool $dryRun, User $actor): array
     {
+        // [Tahap 1] Pisahkan header dan parse setiap baris ke struktur kolom kanonik
         [$columns, $lines] = $this->splitHeader($sheet);
 
         $parsed = [];
@@ -45,6 +73,7 @@ class UserImporter
             $parsed[$line] = $this->readRow($columns, $cells);
         }
 
+        // [Tahap 2] Validasi setiap baris serta deteksi duplikasi email terhadap DB & antarbaris file
         $known = $this->existingEmails(array_column($parsed, 'email'));
         $seen = [];
         $rows = [];
@@ -66,10 +95,12 @@ class UserImporter
             $rows[] = $row + ['row' => $line, 'status' => $errors === [] ? 'valid' : 'failed', 'errors' => $errors];
         }
 
+        // [Tahap 3] Simpan akun valid dalam transaksi atomik bila bukan mode pratinjau
         if (! $dryRun) {
             $this->create($rows, $actor);
         }
 
+        // [Tahap 4] Hitung ringkasan hasil impor dan catat event audit admin
         $count = fn (string $status) => count(array_filter($rows, fn ($r) => $r['status'] === $status));
         $result = [
             'summary' => ['total' => count($rows), 'created' => $count('created'), 'valid' => $count('valid'), 'failed' => $count('failed')],
@@ -87,9 +118,15 @@ class UserImporter
         return $result;
     }
 
+    // ============================================================================
+    // 3. PARSING, VALIDASI & PENYIMPANAN TRANSAKSIONAL (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * @param  array<int, list<string>>  $sheet
-     * @return array{0: array<string, int>, 1: array<int, list<string>>}
+     * Memisahkan baris header, memetakan indeks kolom via `ALIASES`, dan memeriksa batas baris.
+     *
+     * @param  array<int, list<string>>  $sheet  Baris spreadsheet mentah
+     * @return array{0: array<string, int>, 1: array<int, list<string>>} Peta indeks kolom dan sisa baris data
      */
     private function splitHeader(array $sheet): array
     {
@@ -126,9 +163,11 @@ class UserImporter
     }
 
     /**
-     * @param  array<string, int>  $columns
-     * @param  list<string>  $cells
-     * @return array{name: string, email: string, role: string, phone: string}
+     * Membaca dan menormalisasi satu baris spreadsheet (termasuk case role dan lowercase email).
+     *
+     * @param  array<string, int>  $columns  Peta nama kolom -> indeks
+     * @param  list<string>  $cells  Nilai sel baris
+     * @return array{name: string, email: string, role: string, phone: string} Baris ternormalisasi
      */
     private function readRow(array $columns, array $cells): array
     {
@@ -145,7 +184,12 @@ class UserImporter
         return ['name' => $cell('name'), 'email' => mb_strtolower($cell('email')), 'role' => $role, 'phone' => $cell('phone')];
     }
 
-    /** @param  array{name: string, email: string, role: string, phone: string}  $row  @return array<string, list<string>> */
+    /**
+     * Memvalidasi aturan atribut satu baris pengguna.
+     *
+     * @param  array{name: string, email: string, role: string, phone: string}  $row  Data baris
+     * @return array<string, list<string>> Daftar error per field
+     */
     private function validate(array $row): array
     {
         return Validator::make($row, [
@@ -157,8 +201,10 @@ class UserImporter
     }
 
     /**
-     * @param  list<string>  $emails
-     * @return array<string, true> lower-cased addresses that already belong to an account
+     * Mengambil himpunan email yang sudah terdaftar (case-insensitive) di tabel `users`.
+     *
+     * @param  list<string>  $emails  Daftar email kandidat
+     * @return array<string, true> Peta email huruf kecil -> true
      */
     private function existingEmails(array $emails): array
     {
@@ -171,7 +217,13 @@ class UserImporter
             ->all();
     }
 
-    /** @param  list<array<string, mixed>>  $rows  (modified in place: valid → created + temporaryPassword) */
+    /**
+     * Membuat akun untuk setiap baris berstatus `valid` dalam satu transaksi, memperbarui
+     * status baris menjadi `created` beserta `temporaryPassword` sekali pakai.
+     *
+     * @param  list<array<string, mixed>>  $rows  Daftar baris hasil validasi (dimutasi in-place)
+     * @param  User  $actor  Administrator pengimpor
+     */
     private function create(array &$rows, User $actor): void
     {
         DB::transaction(function () use (&$rows, $actor) {

@@ -7,24 +7,42 @@ use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 
 /**
- * The arithmetic of a job-sheet item, from plain values: no model, no request, no database. Money never touches a float:
- * every value arrives as a decimal string, is multiplied exactly and rounded once, half up, to the cent.
+ * ============================================================================
+ * Class JobSheetPricing
+ * ============================================================================
+ * Deskripsi: Aritmetika murni item job sheet berbasis string desimal `Brick\Math`
+ *            (tanpa model, request, DB, maupun float) dengan pembulatan tunggal
+ *            `HalfUp` ke dua angka desimal.
  *
- * Brick\Math is a dependency of laravel/framework (bcmath is not enabled on every machine the suite runs on).
+ * RUMUS PENETAPAN HARGA (PRICING FORMULAS):
+ * 1. `fixed_unit`        : `qty x unit_price`
+ * 2. `cost_plus_percent` : `cost x (1 + fee_pct / 100)`
+ * 3. `ad_hoc` / lainnya  : `null` (nominal tagihan diisi manual oleh pengguna)
+ * ============================================================================
  */
 class JobSheetPricing
 {
-    /** The largest amount a decimal(15,2) column holds. */
+    // ============================================================================
+    // 1. KONSTANTA BATAS KOLOM (CONSTANTS)
+    // ============================================================================
+
+    /** Nilai maksimum yang dapat ditampung kolom `decimal(15,2)`. */
     public const MAX_AMOUNT = '9999999999999.99';
 
+    // ============================================================================
+    // 2. PERHITUNGAN & VALIDASI DESIMAL (PUBLIC API)
+    // ============================================================================
+
     /**
-     * What the item bills, or null when it cannot be computed (yet): a fixed-unit item without a unit price, a cost-plus
-     * item without its cost or fee, and every ad-hoc or catalog-less item, whose amount a person types.
+     * Menghitung nilai tagihan item atau `null` bila belum siap dihitung / bersifat ad-hoc.
+     * Pemanggil wajib memeriksa `exceedsCeiling()` sebelum menyimpan ke database.
      *
-     *   fixed_unit        qty x unit price
-     *   cost_plus_percent cost x (1 + fee / 100)
-     *
-     * The result may exceed MAX_AMOUNT; whoever stores it checks (see exceedsCeiling()).
+     * @param  ServicePricingType|null  $type  Tipe penetapan harga katalog
+     * @param  string|null  $qty  Kuantitas
+     * @param  string|null  $unitPrice  Harga satuan
+     * @param  string|null  $cost  Biaya vendor
+     * @param  string|null  $feePct  Persentase fee
+     * @return string|null Nominal terhitung (`decimal(15,2)`) atau `null`
      */
     public function computedBilling(?ServicePricingType $type, ?string $qty, ?string $unitPrice, ?string $cost, ?string $feePct): ?string
     {
@@ -35,13 +53,24 @@ class JobSheetPricing
         };
     }
 
-    /** Whether an amount is too large for the column. A null amount is not. */
+    /**
+     * Memeriksa apakah nilai nominal melebihi kapasitas kolom `decimal(15,2)`.
+     *
+     * @param  string|null  $amount  String nominal desimal
+     * @return bool True jika melebihi `MAX_AMOUNT`
+     */
     public function exceedsCeiling(?string $amount): bool
     {
         return $amount !== null && BigDecimal::of($amount)->isGreaterThan(self::MAX_AMOUNT);
     }
 
-    /** Two decimal strings are the same number whatever their spelling (`10`, `10.0`, `10.00`). Null equals only null. */
+    /**
+     * Membandingkan kesetaraan numerik dua string desimal terlepas dari nol trailing (`10`, `10.00`).
+     *
+     * @param  string|null  $a  Angka pertama
+     * @param  string|null  $b  Angka kedua
+     * @return bool True jika bernilai sama (atau keduanya null)
+     */
     public function sameNumber(?string $a, ?string $b): bool
     {
         if ($a === null || $b === null) {
@@ -51,6 +80,17 @@ class JobSheetPricing
         return BigDecimal::of($a)->isEqualTo($b);
     }
 
+    // ============================================================================
+    // 3. HELPER RUMUS PER TIPE (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Menghitung tagihan `fixed_unit` (`qty * unitPrice`).
+     *
+     * @param  string|null  $qty  Kuantitas
+     * @param  string|null  $unitPrice  Harga satuan
+     * @return string|null Hasil terbulatkan dua desimal
+     */
     private function fixed(?string $qty, ?string $unitPrice): ?string
     {
         if ($qty === null || $unitPrice === null) {
@@ -60,6 +100,13 @@ class JobSheetPricing
         return (string) BigDecimal::of($qty)->multipliedBy($unitPrice)->toScale(2, RoundingMode::HalfUp);
     }
 
+    /**
+     * Menghitung tagihan `cost_plus_percent` (`cost * (1 + feePct / 100)`).
+     *
+     * @param  string|null  $cost  Biaya vendor
+     * @param  string|null  $feePct  Persentase fee
+     * @return string|null Hasil terbulatkan dua desimal
+     */
     private function costPlus(?string $cost, ?string $feePct): ?string
     {
         if ($cost === null || $feePct === null) {

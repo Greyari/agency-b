@@ -1,5 +1,14 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/logging.php
+ *
+ * @description Konfigurasi kanal pencatatan log aplikasi (stack, single, daily, stderr).
+ * ============================================================================
+ */
+
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;

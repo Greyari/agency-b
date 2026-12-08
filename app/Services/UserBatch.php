@@ -9,29 +9,56 @@ use App\Support\TemporaryPassword;
 use Illuminate\Support\Facades\DB;
 
 /**
- * One action applied to many accounts, with a verdict per account:
- *   ok       – applied (in a preview: would be applied)
- *   skipped  – nothing to do, or not allowed, with the reason (already_active, unchanged, self, last_admin …)
- *   failed   – the account does not exist
+ * ============================================================================
+ * Class UserBatch
+ * ============================================================================
+ * Deskripsi: Eksekutor aksi massal akun pengguna (`activate`, `deactivate`,
+ *            `set_role`, `reset_password`) dengan hasil per akun (`ok`, `skipped`,
+ *            `failed`) dan dukungan mode pratinjau (`dryRun`).
  *
- * The acting administrator is never touched by deactivate / set_role / reset_password, and no change may leave the system
- * without an active administrator. The whole batch is one transaction. A preview runs the same code and writes nothing,
- * which is what the confirmation dialog shows.
+ * ALUR KERJA (BATCH ACTION FLOW):
+ * 1. Muat seluruh target `User` sekaligus berdasarkan daftar ID.
+ * 2. Jalankan evaluasi per pengguna (lewati akun sendiri untuk aksi destruktif,
+ *    dan cegah penghapusan administrator aktif terakhir via `UserAdmin`).
+ * 3. Bila bukan `dryRun`, eksekusi seluruh perubahan dalam satu `DB::transaction()`,
+ *    cabut token untuk `deactivate`/`reset_password`, dan catat audit trail.
+ * ============================================================================
  */
 class UserBatch
 {
     use RevokesUserTokens;
 
+    // ============================================================================
+    // 1. KONSTANTA & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Daftar aksi massal yang didukung pada modul manajemen pengguna. */
     public const ACTIONS = ['activate', 'deactivate', 'set_role', 'reset_password'];
 
+    /**
+     * Inisialisasi layanan batch dengan helper administrasi pengguna.
+     *
+     * @param  UserAdmin  $admin  Layanan validasi admin terakhir & pencatat audit
+     */
     public function __construct(private readonly UserAdmin $admin) {}
 
+    // ============================================================================
+    // 2. EKSEKUTOR BATCH PUBLIK (PUBLIC API)
+    // ============================================================================
+
     /**
-     * @param  list<int>  $ids
+     * Menjalankan aksi massal atau simulasi dry-run terhadap daftar ID pengguna.
+     *
+     * @param  User  $actor  Administrator pelaku aksi
+     * @param  string  $action  Jenis aksi (`activate`, `deactivate`, `set_role`, `reset_password`)
+     * @param  list<int>  $ids  Daftar ID akun target
+     * @param  string|null  $role  Role baru (khusus aksi `set_role`)
+     * @param  bool  $dryRun  True untuk pratinjau tanpa menulis ke database
      * @return array{summary: array<string, int>, results: list<array<string, mixed>>}
      */
     public function run(User $actor, string $action, array $ids, ?string $role, bool $dryRun): array
     {
+        // [Tahap 1] Muat kandidat akun dan siapkan penampung hasil per ID
         $users = User::whereIn('id', $ids)->get()->keyBy('id');
         $results = [];
 
@@ -44,8 +71,10 @@ class UserBatch
             }
         };
 
+        // [Tahap 2] Jalankan langsung pada dry-run atau dalam transaksi atomik pada eksekusi nyata
         $dryRun ? $apply() : DB::transaction($apply);
 
+        // [Tahap 3] Agregasikan ringkasan status dan catat event batch ke log admin
         $count = fn (string $status) => count(array_filter($results, fn ($r) => $r['status'] === $status));
         $summary = ['requested' => count($ids), 'ok' => $count('ok'), 'skipped' => $count('skipped'), 'failed' => $count('failed')];
 
@@ -56,7 +85,20 @@ class UserBatch
         return ['summary' => $summary, 'results' => $results];
     }
 
-    /** @return array<string, mixed> */
+    // ============================================================================
+    // 3. EKSEKUSI PER AKUN (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Memproses satu akun pengguna dan mengembalikan status `ok` atau `skipped` beserta alasannya.
+     *
+     * @param  User  $actor  Administrator pelaku
+     * @param  string  $action  Jenis aksi
+     * @param  User  $user  Akun target
+     * @param  string|null  $role  Role baru (bila `set_role`)
+     * @param  bool  $dryRun  Mode simulasi tanpa tulis DB
+     * @return array<string, mixed> Verdict akun (`status`, opsional `reason` atau `temporaryPassword`)
+     */
     private function one(User $actor, string $action, User $user, ?string $role, bool $dryRun): array
     {
         if ($user->is($actor) && $action !== 'activate') {

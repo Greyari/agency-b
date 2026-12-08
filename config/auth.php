@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/auth.php
+ *
+ * @description Konfigurasi guard autentikasi (`web` session dan `api` Passport)
+ *              serta user provider Eloquent (`App\Models\User`).
+ * ============================================================================
+ */
+
 use App\Models\User;
 
 return [

@@ -10,13 +10,48 @@ use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * One thing the agency sells (a launch boat trip, a visa, a crew change) and how it is priced. Prices live in
- * service_item_prices; the code is stable, the name may change.
+ * ============================================================================
+ * Class ServiceItem
+ * ============================================================================
+ * Deskripsi: Model Eloquent untuk item katalog layanan yang dijual agensi
+ *            (seperti launch boat, visa, crew change) beserta skema penetapan
+ *            harganya (`ServicePricingType`). Kode bersifat stabil, nama dapat diubah.
+ *
+ * FITUR ARSITEKTUR:
+ * 1. `LogsActivity` : Mencatat perubahan item katalog ke log audit `Audit::DATA`.
+ * 2. Relasi `category()` dan `prices()` ke daftar harga bertanggal.
+ * ============================================================================
  */
 class ServiceItem extends BaseModel
 {
     use LogsActivity;
 
+    // ============================================================================
+    // 1. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
+    // ============================================================================
+
+    /** @var list<string> */
+    protected $fillable = ['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'is_active'];
+
+    /**
+     * Konversi tipe data atribut otomatis.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'pricing_type' => ServicePricingType::class,
+            'is_active' => 'boolean',
+            'default_fee_pct' => 'decimal:2',
+        ];
+    }
+
+    /**
+     * Konfigurasi pencatatan audit Spatie Activitylog untuk item katalog.
+     *
+     * @return LogOptions Opsi logging perubahan atribut kotor
+     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -27,22 +62,25 @@ class ServiceItem extends BaseModel
             ->setDescriptionForEvent(fn (string $event) => "Service item {$event}");
     }
 
-    protected $fillable = ['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'is_active'];
+    // ============================================================================
+    // 2. RELASI ELOQUENT (RELATIONSHIPS)
+    // ============================================================================
 
-    protected function casts(): array
-    {
-        return [
-            'pricing_type' => ServicePricingType::class,
-            'is_active' => 'boolean',
-            'default_fee_pct' => 'decimal:2',
-        ];
-    }
-
+    /**
+     * Kategori baris invoice default untuk item katalog ini.
+     *
+     * @return BelongsTo<InvoiceLineCategory, $this>
+     */
     public function category(): BelongsTo
     {
         return $this->belongsTo(InvoiceLineCategory::class, 'category_id');
     }
 
+    /**
+     * Daftar harga bertanggal (per klien maupun harga umum) untuk layanan ini.
+     *
+     * @return HasMany<ServiceItemPrice, $this>
+     */
     public function prices(): HasMany
     {
         return $this->hasMany(ServiceItemPrice::class);

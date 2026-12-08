@@ -1,5 +1,27 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file routes/api.php
+ *
+ * @description Definisi seluruh endpoint RESTful API v1 (`/api/v1/*`) untuk
+ *              aplikasi manajemen keagenan kapal, job order, invoice, dan audit.
+ *
+ * ALUR KERJA RUTE (API ROUTING FLOW):
+ * 1. Rute Publik:
+ *    - GET  `/api/v1/health`                                  : Probe kesehatan & build SHA.
+ *    - GET  `/api/v1/job-order-item-attachments/{id}/file`    : Unduhan lampiran bertanda tangan relatif.
+ * 2. Autentikasi & Sesi (`/api/v1/auth/*`):
+ *    - Login & refresh token publik dengan rate limiting khusus.
+ *    - Logout, profil, ganti password, dan manajemen sesi aktif (`auth:api`, `session.touch`).
+ * 3. Rute Terproteksi (`auth:api`, `session.touch`, `password.changed`):
+ *    - Seluruh role terautentikasi dapat membaca (READ) data operasional & referensi.
+ *    - Seluruh operasi tulis (WRITE) dijaga oleh middleware kapabilitas `can_do:<capability>`.
+ *    - Pemetaan role-ke-kapabilitas berasal dari `config/permissions.php` dan matrix `app_settings`.
+ * ============================================================================
+ */
+
 use App\Http\Controllers\Api\AgencyVesselController;
 use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;

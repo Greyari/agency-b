@@ -11,31 +11,58 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
 
 /**
- * The PDF of one invoice, rendered inside the request (no queue): a line count is capped at 500 (Invoice::MAX_LINES), and the
- * largest real invoice, 429 lines, takes 2 to 4 seconds and about 100 MB. Static Web Apps cuts a request at 45 s and the
- * container holds 512 MB.
+ * ============================================================================
+ * Class InvoicePdf
+ * ============================================================================
+ * Deskripsi: Renderer PDF dokumen invoice menggunakan DomPDF (inline per request,
+ *            dibatasi maks 500 baris pada `Invoice::MAX_LINES`). Invoice terbit
+ *            (`sent`, `paid`, `void`) membaca `issue_snapshot` beku; `draft` membaca
+ *            data live dengan watermark `DRAFT`. Tidak pernah membaca sisi biaya (`cost`).
  *
- * What is printed depends on the status. An issued invoice (sent, paid, or a void version) reads `issue_snapshot` and its frozen
- * lines, so what the client received never changes. A draft reads live data and says DRAFT. Nothing from the job sheet's cost
- * side is ever read here: a PDF is for the client.
- *
- * The font is DejaVu Sans, with subsetting: without it the file is 860 to 925 KB instead of about 90. DejaVu covers Latin, Greek
- * and Cyrillic; Chinese, Japanese and Korean print as empty boxes, without an error, and no such font is added (it would be 8 MB
- * per weight in the image). Remote files and scripts are off.
+ * ALUR KERJA (PDF RENDERING FLOW):
+ * 1. `data()`     : Mengumpulkan data perusahaan, klien, job order, bank (dari snapshot
+ *                   atau live untuk draft), baris terformat, dan total tagihan.
+ * 2. `html()`     : Merender Blade view `pdf.invoice` untuk PDF dan assertion pengujian.
+ * 3. `download()` : Mengompilasi PDF A4 dengan subsetting font DejaVu Sans tanpa akses remote.
+ * ============================================================================
  */
 final class InvoicePdf
 {
+    // ============================================================================
+    // 1. KONSTANTA & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Peta label jenis invoice yang dicetak pada dokumen PDF. */
     private const TYPES = ['pre_departure' => 'Pre-Departure', 'additional' => 'Additional'];
 
+    /**
+     * Inisialisasi layanan PDF invoice.
+     *
+     * @param  CompanyProfile  $profile  Layanan profil perusahaan untuk draft
+     */
     public function __construct(private readonly CompanyProfile $profile) {}
 
-    /** The rendered HTML: what tests read, since dompdf compresses its text. */
+    // ============================================================================
+    // 2. RENDER HTML, NAMA FILE & UNDUHAN PDF (PUBLIC API)
+    // ============================================================================
+
+    /**
+     * Merender HTML dokumen invoice (dipakai oleh DomPDF maupun test suite).
+     *
+     * @param  Invoice  $invoice  Model invoice target
+     * @return string String HTML lengkap
+     */
     public function html(Invoice $invoice): string
     {
         return view('pdf.invoice', $this->data($invoice))->render();
     }
 
-    /** The display number with every slash made a dash (a slash is not allowed in a file name), or `invoice-draft-{id}` before it has one. */
+    /**
+     * Menghasilkan nama file unduhan PDF yang aman (mengganti `/` dengan `-`).
+     *
+     * @param  Invoice  $invoice  Model invoice target
+     * @return string Nama berkas PDF (mis. `0001-AST.INV-IV-2026.pdf`)
+     */
     public function fileName(Invoice $invoice): string
     {
         return $invoice->display_number !== null
@@ -43,6 +70,12 @@ final class InvoicePdf
             : 'invoice-draft-'.substr((string) $invoice->id, 0, 8).'.pdf';
     }
 
+    /**
+     * Mengompilasi dan mengembalikan respons unduhan PDF A4 (remote & JS dinonaktifkan).
+     *
+     * @param  Invoice  $invoice  Model invoice target
+     * @return Response Respons HTTP berkas PDF
+     */
     public function download(Invoice $invoice): Response
     {
         return Pdf::loadHTML($this->html($invoice))
@@ -54,12 +87,14 @@ final class InvoicePdf
     }
 
     /**
-     * Everything the template prints.
+     * Menyusun seluruh data view untuk template cetak invoice.
      *
-     * @return array<string, mixed>
+     * @param  Invoice  $invoice  Model invoice target
+     * @return array<string, mixed> Data terstruktur untuk Blade `pdf.invoice`
      */
     public function data(Invoice $invoice): array
     {
+        // [Tahap 1] Muat relasi dasar dan tentukan sumber data (issue_snapshot vs live draft)
         $invoice->loadMissing(['jobOrder', 'lines']);
         $snapshot = $invoice->issue_snapshot;
 
@@ -77,6 +112,7 @@ final class InvoicePdf
             $bank = $account === null ? null : InvoiceSnapshot::bank($account);
         }
 
+        // [Tahap 2] Tentukan penanda status dokumen (VOID / DRAFT / resmi) dan format view
         $isVoid = $invoice->status === 'void';
         $isDraft = $invoice->status === 'draft';
 
@@ -99,11 +135,17 @@ final class InvoicePdf
         ];
     }
 
+    // ============================================================================
+    // 3. HELPER FORMAT BARIS & TANGGAL (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * Quantity and unit price are printed only when they multiply to the amount: a 50% term or a cost-plus line would otherwise
-     * show two numbers that do not give the third. Amounts always keep their two decimals and thousands separators, IDR too.
+     * Memformat baris invoice untuk cetakan PDF. Qty dan harga satuan hanya dicetak
+     * apabila hasil perkaliannya tepat sama dengan `amount` (menghindari kebingungan pada
+     * termin persen atau item cost-plus).
      *
-     * @return list<array{no: int, description: string, qty: ?string, unit_price: ?string, amount: string}>
+     * @param  Invoice  $invoice  Invoice target
+     * @return list<array{no: int, description: string, qty: ?string, unit_price: ?string, amount: string}> Baris PDF terformat
      */
     private function lines(Invoice $invoice): array
     {
@@ -126,12 +168,23 @@ final class InvoicePdf
         return $rows;
     }
 
-    /** 2.000 reads 2 and 1.500 reads 1.5. */
+    /**
+     * Menghapus nol trailing di belakang koma pada kuantitas (`2.000` -> `2`, `1.500` -> `1.5`).
+     *
+     * @param  string  $qty  String angka kuantitas
+     * @return string Kuantitas ringkas
+     */
     private function quantity(string $qty): string
     {
         return str_contains($qty, '.') ? rtrim(rtrim($qty, '0'), '.') : $qty;
     }
 
+    /**
+     * Memformat tanggal dokumen ke format `d M Y` atau `null` bila kosong.
+     *
+     * @param  mixed  $value  Tanggal mentah
+     * @return string|null Tanggal terformat atau `null`
+     */
     private function date(mixed $value): ?string
     {
         return blank($value) ? null : Carbon::parse($value)->format('d M Y');

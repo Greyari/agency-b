@@ -21,23 +21,44 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * The service catalog: what the agency sells and how each item is priced. Everyone signed in reads it; writing needs
- * `catalog.manage`, and the default fee of a cost-plus item needs `costs.view` to be seen.
+ * ============================================================================
+ * Class ServiceItemController
+ * ============================================================================
+ * Deskripsi: Controller katalog layanan (`service_items`): daftar layanan yang
+ *            dijual agensi beserta skema penetapan harganya (`ServicePricingType`).
+ *            Semua role terautentikasi dapat membaca; penulisan membutuhkan
+ *            `catalog.manage`, dan `default_fee_pct` pada item cost-plus hanya
+ *            ditampilkan kepada pemegang kapabilitas `costs.view`.
  *
- * Payload keys are camelCase (like ClientController) and so are the keys of a 422; responses are snake_case model
- * attributes. PUT is a partial update.
+ * ALUR KERJA (REQUEST FLOW):
+ * 1. `index()`      : Mengembalikan daftar utuh, resolusi `ids` aman-UUID, atau paginator.
+ * 2. `store()`      : Validasi payload camelCase & keunikan kode (dengan catch race index).
+ * 3. `update()`     : Kunci baris item (`lockForUpdate`), cegah ubah `code`, cegah ubah
+ *                     `pricingType` bila sudah memiliki harga atau dipakai di job sheet.
+ * 4. `destroy()`    : Tolak hapus (422) jika dipakai di job sheet; selain itu hapus item + harganya.
+ * 5. `priceQuote()` : Hitung kutipan tarif untuk job order & tanggal tertentu via `CatalogPricing`.
+ * ============================================================================
  */
 class ServiceItemController extends Controller
 {
     use ChecksCostVisibility, ParsesLookupParams;
 
-    /** The payload keys a request may carry. */
+    // ============================================================================
+    // 1. KONSTANTA PAYLOAD (CONSTANTS)
+    // ============================================================================
+
+    /** Daftar kunci payload camelCase yang diizinkan pada request create/update. */
     private const KEYS = ['categoryId', 'code', 'name', 'pricingType', 'unit', 'defaultFeePct', 'isActive'];
 
+    // ============================================================================
+    // 2. ENDPOINT KATALOG & KUTIPAN HARGA (HTTP HANDLERS)
+    // ============================================================================
+
     /**
-     * No paging parameters → the whole list as `{data}` (the Catalog page). `perPage`/`page` → a paginator, which
-     * is what the searchable dropdowns use. `ids` returns exactly those rows (activeOnly does not apply) so a
-     * dropdown can label a saved value that is not on its current page.
+     * Menampilkan daftar item katalog (daftar utuh, lookup `ids`, atau paginasi).
+     *
+     * @param  Request  $request  Filter (`categoryId`, `search`, `ids`, `activeOnly`, `perPage`, `page`)
+     * @return JsonResponse Daftar atau paginator item katalog (tanpa `default_fee_pct` bila tanpa `costs.view`)
      */
     public function index(Request $request): JsonResponse
     {
@@ -81,10 +102,20 @@ class ServiceItemController extends Controller
         return response()->json(['data' => $query->get()->each(fn (ServiceItem $item) => $this->withoutCosts($item, $canSeeCosts))]);
     }
 
+    /**
+     * Menyimpan item katalog layanan baru.
+     *
+     * @param  Request  $request  Payload camelCase item baru
+     * @return JsonResponse Respons JSON `{ data: ... }` (201 Created)
+     *
+     * @throws ValidationException Jika kode item sudah terdaftar
+     */
     public function store(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi payload dan pastikan kode uppercase unik
         $data = $this->validatePayload($request);
 
+        // [Tahap 2] Simpan item baru sambil menangkap race unique constraint PostgreSQL
         try {
             $item = new ServiceItem($data);
             $item->created_by = $request->user()?->name;
@@ -98,8 +129,12 @@ class ServiceItemController extends Controller
     }
 
     /**
-     * Inside a transaction that locks the item row first, like adding a price does (ServiceItemPriceController): the
-     * "no type change once it has prices" rule and a price being added at the same moment must not both pass.
+     * Memperbarui item katalog secara parsial di dalam transaksi ber-lock baris item
+     * (konsisten dengan `ServiceItemPriceController` agar aturan perubahan tipe harga atomik).
+     *
+     * @param  Request  $request  Payload pembaruan camelCase
+     * @param  ServiceItem  $item  Model item katalog target
+     * @return JsonResponse Respons JSON `{ data: ... }`
      */
     public function update(Request $request, ServiceItem $item): JsonResponse
     {
@@ -117,9 +152,11 @@ class ServiceItemController extends Controller
     }
 
     /**
-     * An item goes with its prices; each one is deleted through Eloquent so it leaves its own audit row. One already used
-     * on a job sheet stays (its rows point at it and are billing history): it is deactivated instead. Adding a job sheet
-     * item takes a shared lock on this row, so the check below cannot miss an item that is being added.
+     * Menghapus item katalog beserta seluruh daftar harganya jika belum pernah
+     * dipakai di job sheet (selain itu kembalikan 422 agar dinonaktifkan saja).
+     *
+     * @param  ServiceItem  $item  Model item katalog target
+     * @return Response|JsonResponse 204 No Content atau 422 jika sudah dipakai
      */
     public function destroy(ServiceItem $item): Response|JsonResponse
     {
@@ -138,16 +175,23 @@ class ServiceItemController extends Controller
     }
 
     /**
-     * GET service-items/{item}/price-quote?job_order_id=&service_date= — the price the item has for that job
-     * order's client and currency on that day, and where it comes from.
+     * Menghitung kutipan tarif item untuk klien, mata uang, dan tanggal layanan job order.
+     * `GET service-items/{item}/price-quote?job_order_id=&service_date=`.
+     *
+     * @param  Request  $request  Parameter `job_order_id` & `service_date`
+     * @param  ServiceItem  $item  Item katalog target
+     * @param  CatalogPricing  $pricing  Layanan resolusi tarif katalog
+     * @return JsonResponse Kutipan harga (`fee_pct` disembunyikan bila tanpa `costs.view`)
      */
     public function priceQuote(Request $request, ServiceItem $item, CatalogPricing $pricing): JsonResponse
     {
+        // [Tahap 1] Validasi UUID job order aktif dan tanggal layanan
         $data = $request->validate([
             'job_order_id' => ['bail', 'required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
             'service_date' => ['bail', 'required', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2999-12-31'],
         ]);
 
+        // [Tahap 2] Hitung tarif berlaku melalui CatalogPricing dan sembunyikan fee_pct jika perlu
         $jobOrder = JobOrder::findOrFail($data['job_order_id']);
         $quote = $pricing->quote($item, $jobOrder->owner_id, $jobOrder->currency, $data['service_date']);
 
@@ -166,7 +210,17 @@ class ServiceItemController extends Controller
         return response()->json(['data' => $row]);
     }
 
-    /** The row as the list shows it: category, price count, and no default fee for a caller without costs.view. */
+    // ============================================================================
+    // 3. HELPER PRESENTASI & VALIDASI PAYLOAD (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Memuat relasi kategori & hitungan harga lalu menyembunyikan `default_fee_pct` bila perlu.
+     *
+     * @param  ServiceItem  $item  Model item katalog
+     * @param  Request  $request  Payload HTTP masuk
+     * @return ServiceItem Model siap serialisasi
+     */
     private function present(ServiceItem $item, Request $request): ServiceItem
     {
         $item->refresh()->load('category:id,name')->loadCount('prices');
@@ -174,20 +228,30 @@ class ServiceItemController extends Controller
         return $this->withoutCosts($item, $this->canSeeCosts($request));
     }
 
+    /**
+     * Menyembunyikan `default_fee_pct` untuk pemanggil tanpa kapabilitas `costs.view`.
+     *
+     * @param  ServiceItem  $item  Model item katalog
+     * @param  bool  $canSeeCosts  Hak akses lihat biaya
+     * @return ServiceItem Model dengan visibilitas field disesuaikan
+     */
     private function withoutCosts(ServiceItem $item, bool $canSeeCosts): ServiceItem
     {
         return $canSeeCosts ? $item : $item->makeHidden('default_fee_pct');
     }
 
     /**
-     * Validates what the item will be AFTER this request, so the rules (a cost-plus item needs its fee, a fee on any
-     * other type is refused) hold for a partial PUT as well: an absent key keeps the current value, an explicit null
-     * (or '') clears it, and validation decides whether clearing is allowed.
+     * Memvalidasi state akhir item setelah request diterapkan (mendukung partial PUT).
      *
-     * @return array<string, mixed> column => value
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  ServiceItem|null  $current  Model saat ini (saat update)
+     * @return array<string, mixed> Atribut snake_case siap simpan
+     *
+     * @throws ValidationException Jika melanggar aturan kode, fee, atau penguncian tipe harga
      */
     private function validatePayload(Request $request, ?ServiceItem $current = null): array
     {
+        // [Tahap 1] Gabungkan nilai eksisting dengan field yang dikirim request
         $input = $request->all();
 
         $candidate = $current === null ? ['isActive' => true] : [
@@ -217,6 +281,7 @@ class ServiceItemController extends Controller
             throw ValidationException::withMessages(['code' => ['The code cannot change.']]);
         }
 
+        // [Tahap 2] Validasi aturan kolom sesuai pricingType target
         $costPlus = ($candidate['pricingType'] ?? null) === ServicePricingType::CostPlusPercent->value;
 
         $validated = Validator::make($candidate, [
@@ -236,6 +301,7 @@ class ServiceItemController extends Controller
             'defaultFeePct.prohibited' => 'Only a cost-plus item has a default fee percentage.',
         ])->validate();
 
+        // [Tahap 3] Tolak perubahan pricingType jika sudah memiliki daftar harga atau baris job sheet
         if ($current !== null
             && $validated['pricingType'] !== $current->pricing_type->value
             && $current->prices()->exists()) {
@@ -260,7 +326,13 @@ class ServiceItemController extends Controller
         ];
     }
 
-    /** Strings are trimmed, '' is null, and a code is upper-cased. Anything else is left for validation to refuse. */
+    /**
+     * Mengetrim string, mengubah string kosong menjadi null, dan mengkapitalisasi kode.
+     *
+     * @param  string  $key  Nama kunci payload
+     * @param  mixed  $value  Nilai mentah
+     * @return mixed Nilai terbersihkan
+     */
     private function clean(string $key, mixed $value): mixed
     {
         if (! is_string($value)) {

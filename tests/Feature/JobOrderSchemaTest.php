@@ -6,7 +6,15 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
-/** B3: a port call is a Job Order down to the table, the foreign-key columns and the index names (both drivers). */
+/**
+ * ============================================================================
+ * Class JobOrderSchemaTest
+ * ============================================================================
+ * Deskripsi: Memverifikasi struktur skema akhir `job_orders`, `follow_ups`,
+ * dan `invoices` pasca konsolidasi migrasi (penamaan tabel, foreign key,
+ * indeks, serta siklus rollback dan migrasi ulang).
+ * ============================================================================
+ */
 final class JobOrderSchemaTest extends TestCase
 {
     use RefreshDatabase;
@@ -34,26 +42,42 @@ final class JobOrderSchemaTest extends TestCase
 
         $this->assertSame([], array_values(array_filter($names, fn (string $n) => str_contains($n, 'port_call'))));
 
-        foreach (['job_orders_status_index', 'job_orders_eta_index', 'job_orders_owner_id_index', 'invoices_job_order_id_index', 'follow_ups_job_order_id_index'] as $expected) {
+        foreach ([
+            'job_orders_status_index',
+            'job_orders_eta_index',
+            'job_orders_owner_id_index',
+            'job_orders_agency_vessel_id_index',
+            'job_orders_marketing_pic_id_index',
+            'job_orders_ops_pic_id_index',
+            'job_orders_jo_number_unique',
+            'invoices_job_order_id_index',
+            'follow_ups_job_order_id_index',
+        ] as $expected) {
             $this->assertContains($expected, $names);
         }
     }
 
-    /**
-     * down() renames the indexes while the table is still job_orders. On SQLite getIndexes() also lists the primary
-     * key (sqlite_autoindex_job_orders_1), which cannot be renamed: without the skip the rollback stopped half-way.
-     */
-    public function test_the_migration_rolls_back_and_forward(): void
+    public function test_the_consolidated_migrations_roll_back_and_forward(): void
     {
-        $migration = require database_path('migrations/2026_10_29_100002_rename_port_calls_to_job_orders.php');
+        $invoicing = require database_path('migrations/2026_07_04_200007_create_invoicing_tables.php');
+        $jobSheet = require database_path('migrations/2026_07_04_200006_create_job_sheet_tables.php');
+        $jobOrders = require database_path('migrations/2026_07_04_200004_create_job_orders_tables.php');
 
-        $migration->down();
-        $this->assertTrue(Schema::hasTable('port_calls'));
-        $this->assertTrue(Schema::hasColumn('invoices', 'port_call_id'));
-        $this->assertContains('invoices_port_call_id_index', array_column(Schema::getIndexes('invoices'), 'name'));
+        // Rollback dilakukan berurutan dari tabel anak ke induk agar kendala FK tetap terjaga
+        $invoicing->down();
+        $jobSheet->down();
+        $jobOrders->down();
 
-        $migration->up();
+        $this->assertFalse(Schema::hasTable('job_orders'));
+        $this->assertFalse(Schema::hasTable('follow_ups'));
+        $this->assertFalse(Schema::hasTable('invoices'));
+
+        $jobOrders->up();
+        $jobSheet->up();
+        $invoicing->up();
+
         $this->assertTrue(Schema::hasTable('job_orders'));
+        $this->assertTrue(Schema::hasTable('follow_ups'));
         $this->assertContains('invoices_job_order_id_index', array_column(Schema::getIndexes('invoices'), 'name'));
     }
 }

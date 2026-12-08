@@ -8,19 +8,26 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * GET /api/v1/health: the target of the deploy workflow's health gate.
+ * ============================================================================
+ * Class HealthController
+ * ============================================================================
+ * Deskripsi: Endpoint publik `GET /api/v1/health` untuk gerbang deploy CI/CD dan
+ *            uptime probe. Membuktikan koneksi database berfungsi dan mengembalikan
+ *            SHA build aktif (`config('app.build')`) tanpa membocorkan detail error DB.
  *
- * It proves two things /up cannot. That php-fpm reaches the database: the libpq certificate
- * trap and an unresolved Key Vault reference both leave /up green while every real request
- * fails. And which build is answering: the workflow polls through the Static Web Apps origin
- * until `build` equals the commit it pushed, so the old container still serving during the
- * swap cannot pass the gate for the new image.
- *
- * Public on purpose and deliberately terse: a status word and the build id, never the
- * reason a database connection failed.
+ * ALUR KERJA (HEALTH CHECK FLOW):
+ * 1. Jalankan query ringan `SELECT 1` ke database.
+ * 2. Jika gagal, laporkan ke logger internal dan balas HTTP 503 `database-unavailable`.
+ * 3. Jika berhasil, balas HTTP 200 `{ status: 'ok', build }`.
+ * ============================================================================
  */
 class HealthController extends Controller
 {
+    /**
+     * Memeriksa konektivitas database dan mengembalikan status serta build SHA aktif.
+     *
+     * @return JsonResponse Respons JSON status kesehatan (`200 OK` atau `503 Service Unavailable`)
+     */
     public function __invoke(): JsonResponse
     {
         try {

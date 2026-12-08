@@ -10,15 +10,31 @@ use Illuminate\Http\JsonResponse;
 use Spatie\Activitylog\Models\Activity;
 
 /**
- * The feed on the invoice screen: the rows of this invoice and of its CURRENT lines, newest first, at most 200. A line removed
- * from a draft is summarised by the invoice's own `updated` row and its rows stay on the Admin audit screen.
+ * ============================================================================
+ * Class InvoiceActivityController
+ * ============================================================================
+ * Deskripsi: Controller umpan aktivitas pada halaman detail invoice: menampilkan
+ *            maksimal 200 baris riwayat terbaru untuk invoice tersebut dan baris
+ *            tagihannya saat ini. Tidak melakukan eager-load `subject` karena
+ *            `subject_id` adalah `varchar` campuran UUID/bigint dan baris historis
+ *            dapat merujuk ke model lama yang sudah dihapus.
  *
- * `activity_log.subject_id` is a varchar that holds uuids and bigints, and `subject` is never eager-loaded: old rows name a
- * class that no longer exists (the old invoice-line attachments). Filter by bound values only, never by a join or whereHas against a uuid
- * column: PostgreSQL refuses `varchar = uuid`, SQLite does not.
+ * ALUR KERJA (ACTIVITY FEED FLOW):
+ * 1. Ambil daftar ID baris `InvoiceLine` aktif milik `$invoice`.
+ * 2. Kueri `Activity` menggunakan nilai terikat (`where` / `whereIn`) pada kolom
+ *    `subject_type` dan `subject_id` (aman terhadap perbandingan `varchar = uuid` di PostgreSQL).
+ * 3. Format pasangan perubahan field melalui `AuditQuery::changes()`.
+ * ============================================================================
  */
 class InvoiceActivityController extends Controller
 {
+    /**
+     * Mengembalikan riwayat aktivitas terbaru untuk satu invoice dan baris aktifnya.
+     *
+     * @param  Invoice  $invoice  Model invoice target
+     * @param  AuditQuery  $audit  Layanan ekstraksi perubahan field audit
+     * @return JsonResponse Respons JSON `{ data: [...] }`
+     */
     public function index(Invoice $invoice, AuditQuery $audit): JsonResponse
     {
         $lineIds = $invoice->lines()->pluck('id')->all();

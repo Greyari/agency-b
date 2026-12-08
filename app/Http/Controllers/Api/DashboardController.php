@@ -7,9 +7,23 @@ use App\Models\Invoice;
 use App\Models\JobOrder;
 use Illuminate\Http\JsonResponse;
 
-/** The work queue every signed-in role sees: counts only, no money. */
+/**
+ * ============================================================================
+ * Class DashboardController
+ * ============================================================================
+ * Deskripsi: Controller ringkasan antrean kerja operasional (`GET /dashboard`)
+ *            yang dapat dilihat oleh seluruh role terautentikasi. Hanya berisi
+ *            hitungan jumlah tanpa angka moneter atau biaya.
+ * ============================================================================
+ */
 class DashboardController extends Controller
 {
+    /**
+     * Mengembalikan metrik jumlah job order aktif, berangkat bulan ini, belum
+     * ditagihkan, serta invoice draft dan belum lunas.
+     *
+     * @return JsonResponse Payload metrik ringkasan operasional
+     */
     public function index(): JsonResponse
     {
         return response()->json([

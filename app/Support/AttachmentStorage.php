@@ -8,19 +8,31 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * The disk job sheet attachments live on, chosen by ATTACHMENT_DISK
- * (config filesystems.attachments).
+ * ============================================================================
+ * Class AttachmentStorage
+ * ============================================================================
+ * Deskripsi: Helper penyimpanan berkas lampiran job sheet dan arsip audit pada
+ *            disk `ATTACHMENT_DISK` (default `azure`, fallback aman ke `local`
+ *            dengan peringatan log bila kredensial Azure kosong di dev).
  *
- * Production uses Azure Blob ("azure"). When "azure" is chosen but its container or
- * credentials are missing, attachments fall back to the private local disk and a
- * warning is logged. That fallback exists for development only: a container's local
- * disk does not survive a restart, so on Azure the AZURE_STORAGE_* settings must be set.
- *
- * Whatever the disk, browsers never reach it directly: downloads stream through the
- * API (JobOrderItemAttachmentController::file), since the storage account refuses them.
+ * ALUR KERJA (STORAGE RESOLUTION & CLEANUP):
+ * 1. `diskName()` : Memilih `'azure'` bila terkonfigurasi lengkap, atau `'local'`.
+ * 2. `disk()`     : Mengembalikan instance `Filesystem` aktif.
+ * 3. `deleteUnlessReferenced()`: Menghapus blob/file hanya jika tidak ada lagi
+ *    baris `job_order_item_attachments` yang merujuk ke path tersebut.
+ * ============================================================================
  */
 class AttachmentStorage
 {
+    // ============================================================================
+    // 1. RESOLUSI DISK PENYIMPANAN (DISK RESOLUTION)
+    // ============================================================================
+
+    /**
+     * Menentukan nama disk aktif untuk lampiran dengan fallback aman ke `local`.
+     *
+     * @return string Nama disk konfigurasi filesystems (`azure`, `local`, dll.)
+     */
     public static function diskName(): string
     {
         $disk = (string) config('filesystems.attachments', 'azure');
@@ -36,15 +48,26 @@ class AttachmentStorage
         return $disk;
     }
 
+    /**
+     * Mengembalikan instance filesystem Laravel untuk disk lampiran aktif.
+     *
+     * @return Filesystem Driver penyimpanan berkas aktif
+     */
     public static function disk(): Filesystem
     {
         return Storage::disk(self::diskName());
     }
 
+    // ============================================================================
+    // 2. PENGHAPUSAN AMAN & HELPER KONFIGURASI (CLEANUP & HELPERS)
+    // ============================================================================
+
     /**
-     * Delete a stored file once no attachment row points at it. Call it AFTER the row is gone and its transaction has
-     * committed: a file removed first would outlive a rollback as a row with no bytes. Records can share a file (a copy
-     * made for another record keeps the path), so the last one out removes it.
+     * Menghapus berkas fisik setelah transaksi DB commit dan tidak ada baris lampiran
+     * lain yang masih mereferensikan `$path` (mencegah hilangnya file saat rollback
+     * atau saat dua item berbagi salinan file).
+     *
+     * @param  string|null  $path  Path relatif berkas pada disk lampiran
      */
     public static function deleteUnlessReferenced(?string $path): void
     {
@@ -57,7 +80,11 @@ class AttachmentStorage
         }
     }
 
-    /** A container plus credentials: a connection string, or account name and key. */
+    /**
+     * Memeriksa apakah container dan kredensial Azure Blob Storage sudah diisi.
+     *
+     * @return bool True jika siap menggunakan disk `azure`
+     */
     private static function azureConfigured(): bool
     {
         $azure = (array) config('filesystems.disks.azure', []);

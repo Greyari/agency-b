@@ -4,13 +4,21 @@ namespace Tests\Integration;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
-/** PostgreSQL keeps index and constraint names through a table or column rename; the B3 migration renames them itself. */
+/**
+ * ============================================================================
+ * Class JobOrderRenameCatalogTest
+ * ============================================================================
+ * Deskripsi: Memverifikasi pada katalog sistem PostgreSQL bahwa seluruh
+ * constraint dan indeks pada `job_orders`, `follow_ups`, dan `invoices`
+ * menggunakan penamaan `job_orders` (tanpa sisa penamaan `port_call`)
+ * serta mendukung rollback/reapply migrasi konsolidasi secara bersih.
+ * ============================================================================
+ */
 final class JobOrderRenameCatalogTest extends PostgresTestCase
 {
     use RefreshDatabase;
-
-    private const MIGRATION = '2026_10_29_100002_rename_port_calls_to_job_orders.php';
 
     /** @param list<string> $tables  @return list<string> every constraint and index name on those tables */
     private function names(array $tables): array
@@ -34,6 +42,7 @@ final class JobOrderRenameCatalogTest extends PostgresTestCase
         foreach ([
             'job_orders_pkey', 'job_orders_agency_vessel_id_foreign', 'job_orders_agency_vessel_id_index',
             'job_orders_owner_id_index', 'job_orders_status_index', 'job_orders_eta_index',
+            'job_orders_jo_number_unique', 'job_orders_marketing_pic_id_index', 'job_orders_ops_pic_id_index',
             'follow_ups_job_order_id_foreign', 'follow_ups_job_order_id_index',
             'invoices_job_order_id_foreign', 'invoices_job_order_id_index',
         ] as $expected) {
@@ -41,17 +50,23 @@ final class JobOrderRenameCatalogTest extends PostgresTestCase
         }
     }
 
-    public function test_the_migration_rolls_back_and_forward_cleanly(): void
+    public function test_the_consolidated_migrations_roll_back_and_forward_cleanly_on_postgres(): void
     {
-        $migration = require database_path('migrations/'.self::MIGRATION);
+        $invoicing = require database_path('migrations/2026_07_04_200007_create_invoicing_tables.php');
+        $jobSheet = require database_path('migrations/2026_07_04_200006_create_job_sheet_tables.php');
+        $jobOrders = require database_path('migrations/2026_07_04_200004_create_job_orders_tables.php');
 
-        $migration->down();
-        $old = $this->names(['port_calls', 'follow_ups', 'invoices']);
-        $this->assertContains('port_calls_pkey', $old);
-        $this->assertContains('invoices_port_call_id_foreign', $old);
-        $this->assertSame([], array_values(array_filter($old, fn (string $n) => str_contains($n, 'job_order'))));
+        $invoicing->down();
+        $jobSheet->down();
+        $jobOrders->down();
 
-        $migration->up();
+        $this->assertFalse(Schema::hasTable('job_orders'));
+        $this->assertFalse(Schema::hasTable('invoices'));
+
+        $jobOrders->up();
+        $jobSheet->up();
+        $invoicing->up();
+
         $this->assertContains('job_orders_pkey', $this->names(['job_orders', 'follow_ups', 'invoices']));
     }
 }

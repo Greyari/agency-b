@@ -13,19 +13,37 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * How much of a job sheet item has been billed (spec §5.2): the lines on draft, sent and paid invoices. A void version never
- * counts, and a discount line belongs to no item.
+ * ============================================================================
+ * Class InvoiceBilling
+ * ============================================================================
+ * Deskripsi: Layanan domain perhitungan penagihan item job sheet (spec §5.2, §5.4):
+ *            menghitung nominal tertagih (`draft`, `sent`, `paid`), menjaga aturan
+ *            anti over-billing dengan penguncian baris deterministik, menyusun
+ *            ringkasan penagihan job order, dan menentukan badge status billing.
  *
- * Whoever decides from these numbers locks first and reads after. Lock the item rows, then read the lines in a NEW statement:
- * at READ COMMITTED that statement sees what another writer committed while this one waited, and that is what stops two drafts
- * billing one item. Every writer takes its locks in the same order, so none can deadlock another: the job order row, then the
- * invoice rows in id order, then the item rows in id order.
+ * ALUR KERJA & URUTAN KUNCI (LOCKING ORDER):
+ * 1. Urutan kunci konsisten untuk mencegah deadlock: baris `job_order` ->
+ *    baris `invoices` (urut ID) -> baris `job_order_items` (urut ID).
+ * 2. Kunci baris item diambil terlebih dahulu (`lockItems()`), lalu total tertagih
+ *    dibaca dalam statement baru (`billedByItem()`) agar di READ COMMITTED selalu
+ *    melihat commit transaksi pesaing yang baru selesai.
+ * 3. `summary()` memisahkan angka "billed" (anti over-billing) dan "revenue"
+ *    (`sent` + `paid`), serta menyertakan `cost`/`profit` hanya jika `$withCosts`.
+ * ============================================================================
  */
 final class InvoiceBilling
 {
+    // ============================================================================
+    // 1. PENGHITUNGAN TERTAGIH & PENGUNCIAN ITEM (ANTI OVER-BILLING)
+    // ============================================================================
+
     /**
-     * @param  list<string>  $itemIds
-     * @return array<string, BigDecimal> every id present, zero when nothing is billed
+     * Menghitung total nominal yang sudah tertagih (`draft`, `sent`, `paid`) per ID item.
+     * Invoice berstatus `void` dan baris diskon tidak dihitung.
+     *
+     * @param  list<string>  $itemIds  Daftar UUID item job sheet
+     * @param  string|null  $exceptInvoiceId  UUID invoice yang dikecualikan (saat edit/restore draft)
+     * @return array<string, BigDecimal> Peta item_id -> nominal tertagih (`BigDecimal`)
      */
     public function billedByItem(array $itemIds, ?string $exceptInvoiceId = null): array
     {
@@ -46,12 +64,10 @@ final class InvoiceBilling
     }
 
     /**
-     * The lock the over-billing rule rests on. Takes the rows in id order, and answers keyed by id.
-     * A no-op on SQLite: only tests/Integration can prove it. PostgreSQL refuses FOR UPDATE with an aggregate, so the sums are a
-     * separate statement anyway.
+     * Mengunci baris `JobOrderItem` secara berurutan menurut ID (`FOR UPDATE` di PostgreSQL).
      *
-     * @param  list<string>  $itemIds
-     * @return Collection<string, JobOrderItem>
+     * @param  list<string>  $itemIds  Daftar UUID item yang akan dikunci
+     * @return Collection<string, JobOrderItem> Koleksi item terkunci berindeks ID
      */
     public function lockItems(array $itemIds): Collection
     {
@@ -59,11 +75,14 @@ final class InvoiceBilling
     }
 
     /**
-     * Refuses when any item's billing, with `$extra` added on top, would exceed its billing amount. Used where lines already
-     * exist and may no longer fit: at issue, and when a discarded revision gives the previous version its portion back.
+     * Memastikan penambahan nominal `$extra` pada item terkunci tidak melebihi `billing_amount`.
      *
-     * @param  Collection<string, JobOrderItem>  $lockedItems
-     * @param  array<string, BigDecimal>  $extra
+     * @param  Collection<string, JobOrderItem>  $lockedItems  Koleksi item yang sudah dikunci
+     * @param  array<string, BigDecimal>  $extra  Nominal tambahan per item ID
+     * @param  string|null  $exceptInvoiceId  UUID invoice yang dikecualikan
+     * @param  string  $errorKey  Kunci error validasi jika melebihi batas
+     *
+     * @throws ValidationException Jika ada item melebihi `billing_amount`
      */
     public function assertFits(Collection $lockedItems, array $extra, ?string $exceptInvoiceId, string $errorKey): void
     {
@@ -82,18 +101,22 @@ final class InvoiceBilling
         }
     }
 
+    // ============================================================================
+    // 2. RINGKASAN PENAGIHAN & STATUS BADGE JOB ORDER (SUMMARIES)
+    // ============================================================================
+
     /**
-     * One answer for the job order card and the invoice builder. Per item, "billed" is the over-billing figure (spec §5.2:
-     * draft, sent and paid, so a draft already reserves its portion). Per category, "revenue" is money invoiced (spec §5.4: sent
-     * and paid). The two differ on purpose: one protects against billing twice, the other is what the client has been sent.
+     * Menyusun ringkasan penagihan lengkap untuk kartu job order dan builder invoice.
+     * Menjaga pemisahan antara "billed" (draft+sent+paid) dan "revenue" (sent+paid).
+     * Kolom `cost` dan `profit` hanya disertakan apabila `$withCosts` bernilai true.
      *
-     * Cost and profit are there only when `$withCosts`. An item's own cost and its fee percentage are never in it.
-     * Every figure goes through Money, and leaves as a two-decimal string.
-     *
-     * @return array<string, mixed>
+     * @param  JobOrder  $jobOrder  Job order target
+     * @param  bool  $withCosts  Apakah pemanggil memegang kapabilitas `costs.view`
+     * @return array<string, mixed> Payload ringkasan penagihan terformat `Money`
      */
     public function summary(JobOrder $jobOrder, bool $withCosts): array
     {
+        // [Tahap 1] Muat seluruh item job sheet beserta status penagihan masing-masing
         $items = $jobOrder->items()
             ->with(['category:id,name', 'serviceItem:id,pricing_type'])
             ->orderBy('service_date')->orderBy('created_at')->orderBy('id')
@@ -114,6 +137,7 @@ final class InvoiceBilling
         $awaiting = 0;
         $itemRows = [];
 
+        // [Tahap 2] Agregasikan nilai billing, unbilled, dan cost per item dan per kategori
         foreach ($items as $item) {
             $amount = $item->billing_amount === null ? null : Money::of($item->billing_amount);
             $itemBilled = $billed[$item->id];
@@ -146,6 +170,7 @@ final class InvoiceBilling
             ];
         }
 
+        // [Tahap 3] Agregasikan revenue (sent/paid) dan baris diskon dari invoice_lines
         $discount = $zero;
         $hasDiscount = false;
         $unknown = [];
@@ -178,6 +203,7 @@ final class InvoiceBilling
             }
         }
 
+        // [Tahap 4] Urutkan kategori, bentuk baris output, dan lampirkan daftar invoice terkait
         uasort($categories, fn (array $a, array $b) => [mb_strtolower($a['name']), $a['name']] <=> [mb_strtolower($b['name']), $b['name']]);
 
         $categoryRows = [];
@@ -227,36 +253,11 @@ final class InvoiceBilling
     }
 
     /**
-     * @param  array{billing: BigDecimal, unbilled: BigDecimal, revenue: BigDecimal, cost: BigDecimal}  $figures
-     * @return array<string, mixed>
-     */
-    private function categoryRow(?string $id, string $name, bool $isDiscount, array $figures, bool $withCosts): array
-    {
-        $row = [
-            'category_id' => $id,
-            'name' => $name,
-            'is_discount' => $isDiscount,
-            'billing' => Money::format($figures['billing']),
-            'revenue' => Money::format($figures['revenue']),
-            'unbilled' => Money::format($figures['unbilled']),
-        ];
-
-        if ($withCosts) {
-            $row['cost'] = Money::format($figures['cost']);
-            $row['profit'] = Money::format($figures['revenue']->minus($figures['cost']));
-        }
-
-        return $row;
-    }
-
-    /**
-     * The billing badge of each job order (spec §5.4): `not_billed`, `partial`, `full` or `paid`, for every id asked for.
+     * Menghitung badge status penagihan (`not_billed`, `partial`, `full`, `paid`)
+     * secara batch untuk daftar ID job order (spec §5.4).
      *
-     * A draft's item lines count as billed, so a job order whose whole sheet sits on an unsent draft reads `full`, as the spec
-     * defines it. An item worth zero is fully billed by itself, and a job order holding only those stays `not_billed`.
-     *
-     * @param  list<string>  $jobOrderIds
-     * @return array<string, string>
+     * @param  list<string>  $jobOrderIds  Daftar UUID job order
+     * @return array<string, string> Peta job_order_id -> status badge billing
      */
     public function statusesFor(array $jobOrderIds): array
     {
@@ -293,5 +294,38 @@ final class InvoiceBilling
         }
 
         return $statuses;
+    }
+
+    // ============================================================================
+    // 3. HELPER FORMAT KATEGORI (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Memformat satu baris kategori (atau baris diskon) untuk payload `summary()`.
+     *
+     * @param  string|null  $id  UUID kategori atau null
+     * @param  string  $name  Nama kategori
+     * @param  bool  $isDiscount  Penanda baris diskon
+     * @param  array{billing: BigDecimal, unbilled: BigDecimal, revenue: BigDecimal, cost: BigDecimal}  $figures  Angka agregasi
+     * @param  bool  $withCosts  Sertakan `cost` dan `profit`
+     * @return array<string, mixed> Baris kategori terformat
+     */
+    private function categoryRow(?string $id, string $name, bool $isDiscount, array $figures, bool $withCosts): array
+    {
+        $row = [
+            'category_id' => $id,
+            'name' => $name,
+            'is_discount' => $isDiscount,
+            'billing' => Money::format($figures['billing']),
+            'revenue' => Money::format($figures['revenue']),
+            'unbilled' => Money::format($figures['unbilled']),
+        ];
+
+        if ($withCosts) {
+            $row['cost'] = Money::format($figures['cost']);
+            $row['profit'] = Money::format($figures['revenue']->minus($figures['cost']));
+        }
+
+        return $row;
     }
 }

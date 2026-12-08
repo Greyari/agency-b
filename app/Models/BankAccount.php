@@ -8,13 +8,45 @@ use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * An account an invoice can be paid into. At most one default per currency (a partial unique index). Issuing takes the active
- * default of the invoice's currency and freezes a copy of it on the invoice (`issue_snapshot`).
+ * ============================================================================
+ * Class BankAccount
+ * ============================================================================
+ * Deskripsi: Model Eloquent untuk rekening bank tujuan pembayaran invoice.
+ *            Maksimal terdapat satu rekening default per mata uang (dijaga oleh
+ *            partial unique index). Saat invoice diterbitkan, rekening default aktif
+ *            sesuai mata uang invoice dibekukan ke dalam `issue_snapshot`.
+ *
+ * FITUR ARSITEKTUR:
+ * 1. `LogsActivity` : Mencatat perubahan atribut rekening ke log audit `Audit::DATA`.
+ * 2. Relasi `invoices()` : Menghubungkan rekening dengan seluruh invoice terkait.
+ * ============================================================================
  */
 class BankAccount extends BaseModel
 {
     use LogsActivity;
 
+    // ============================================================================
+    // 1. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
+    // ============================================================================
+
+    /** @var list<string> */
+    protected $fillable = ['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch', 'is_default', 'is_active'];
+
+    /**
+     * Konversi tipe data atribut otomatis.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return ['is_default' => 'boolean', 'is_active' => 'boolean'];
+    }
+
+    /**
+     * Konfigurasi pencatatan audit Spatie Activitylog untuk rekening bank.
+     *
+     * @return LogOptions Opsi logging perubahan atribut kotor
+     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -25,13 +57,15 @@ class BankAccount extends BaseModel
             ->setDescriptionForEvent(fn (string $event) => "Bank account {$event}");
     }
 
-    protected $fillable = ['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch', 'is_default', 'is_active'];
+    // ============================================================================
+    // 2. RELASI ELOQUENT (RELATIONSHIPS)
+    // ============================================================================
 
-    protected function casts(): array
-    {
-        return ['is_default' => 'boolean', 'is_active' => 'boolean'];
-    }
-
+    /**
+     * Daftar invoice yang merujuk ke rekening bank ini.
+     *
+     * @return HasMany<Invoice, $this>
+     */
     public function invoices(): HasMany
     {
         return $this->hasMany(Invoice::class);

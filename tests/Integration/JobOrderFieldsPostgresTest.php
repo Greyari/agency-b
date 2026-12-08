@@ -19,8 +19,6 @@ final class JobOrderFieldsPostgresTest extends PostgresTestCase
 {
     use RefreshDatabase;
 
-    private const MIGRATION = '2026_10_29_100005_add_pics_currency_and_actual_times.php';
-
     private function ops(): void
     {
         Passport::actingAs(User::factory()->create(['role' => 'Ops', 'is_active' => true]));
@@ -50,25 +48,16 @@ final class JobOrderFieldsPostgresTest extends PostgresTestCase
             ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.name', 'Real PIC');
     }
 
-    public function test_existing_rows_get_usd_and_the_pic_keys_are_indexed_and_cleared_when_the_user_goes(): void
+    public function test_default_currencies_and_pic_keys_are_indexed_and_cleared_when_the_user_goes(): void
     {
-        // This migration reads the invoices as they were before B6.
-        (require database_path('migrations/2026_11_03_120001_rebuild_invoice_tables.php'))->down();
-
-        $migration = require database_path('migrations/'.self::MIGRATION);
-        $migration->down();
-
-        // A job order and a client written before the migration, as production holds them.
-        $vessel = AgencyVessel::create(['name' => 'MV BEFORE B3']);
+        $vessel = AgencyVessel::create(['name' => 'MV CONSOLIDATED']);
         $jobOrderId = '0199ffff-0000-7000-8000-0000000000a1';
         $clientId = '0199ffff-0000-7000-8000-0000000000c1';
         DB::table('job_orders')->insert([
             'id' => $jobOrderId, 'agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name,
             'status' => 'departed', 'jo_number' => '0001/AST.JO/2025', 'created_at' => now(), 'updated_at' => now(),
         ]);
-        DB::table('clients')->insert(['id' => $clientId, 'name' => 'Principal Before B3', 'created_at' => now(), 'updated_at' => now()]);
-
-        $migration->up();
+        DB::table('clients')->insert(['id' => $clientId, 'name' => 'Principal Consolidated', 'created_at' => now(), 'updated_at' => now()]);
 
         $this->assertSame('USD', DB::table('job_orders')->where('id', $jobOrderId)->value('currency'));
         $client = DB::table('clients')->where('id', $clientId)->first();
@@ -93,67 +82,5 @@ final class JobOrderFieldsPostgresTest extends PostgresTestCase
         $row = DB::table('job_orders')->where('id', $jobOrderId)->first();
         $this->assertNull($row->marketing_pic_id);
         $this->assertNull($row->ops_pic_id);
-    }
-
-    public function test_existing_job_orders_take_the_currency_of_their_billable_invoices(): void
-    {
-        // This migration reads the invoices as they were before B6.
-        (require database_path('migrations/2026_11_03_120001_rebuild_invoice_tables.php'))->down();
-
-        $migration = require database_path('migrations/'.self::MIGRATION);
-        $migration->down();
-
-        $vessel = AgencyVessel::create(['name' => 'MV BEFORE B3']);
-        $jobOrder = function (string $id, string $number) use ($vessel): string {
-            DB::table('job_orders')->insert([
-                'id' => $id, 'agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name,
-                'status' => 'departed', 'jo_number' => $number, 'created_at' => now(), 'updated_at' => now(),
-            ]);
-
-            return $id;
-        };
-        $invoice = function (string $id, string $jobOrderId, string $currency, string $status, array $extra = []): string {
-            DB::table('invoices')->insert([
-                'id' => $id, 'job_order_id' => $jobOrderId, 'invoice_number' => "INV-{$id}",
-                'currency' => $currency, 'status' => $status, 'created_at' => now(), 'updated_at' => now(),
-            ] + $extra);
-
-            return $id;
-        };
-        $line = function (string $id, string $invoiceId, array $extra = []): void {
-            DB::table('invoice_lines')->insert([
-                'id' => $id, 'invoice_id' => $invoiceId, 'description' => 'Agency fee', 'amount' => 100,
-                'created_at' => now(), 'updated_at' => now(),
-            ] + $extra);
-        };
-
-        // A sent IDR proforma beside the automatic empty USD master draft, as MACDOW 5 is in production.
-        $idr = $jobOrder('0199ffff-0000-7000-8000-0000000000d1', '0001/AST.JO/2025');
-        $invoice('0199ffff-0000-7000-8000-0000000001d1', $idr, 'IDR', 'sent');
-        $idrDraft = $invoice('0199ffff-0000-7000-8000-0000000001d2', $idr, 'USD', 'draft');
-        // A draft holding a live line counts as billable.
-        $sgd = $jobOrder('0199ffff-0000-7000-8000-0000000000d2', '0002/AST.JO/2025');
-        $line('0199ffff-0000-7000-8000-0000000002e1', $invoice('0199ffff-0000-7000-8000-0000000002d1', $sgd, 'SGD', 'draft'));
-        // Two currencies: no single answer, so USD.
-        $mixed = $jobOrder('0199ffff-0000-7000-8000-0000000000d3', '0003/AST.JO/2025');
-        $invoice('0199ffff-0000-7000-8000-0000000003d1', $mixed, 'USD', 'sent');
-        $invoice('0199ffff-0000-7000-8000-0000000003d2', $mixed, 'IDR', 'paid');
-        // Nothing billable: an empty draft, a deleted sent invoice, and a draft whose only line is deleted.
-        $none = $jobOrder('0199ffff-0000-7000-8000-0000000000d4', '0004/AST.JO/2025');
-        $emptyDraft = $invoice('0199ffff-0000-7000-8000-0000000004d1', $none, 'IDR', 'draft');
-        $invoice('0199ffff-0000-7000-8000-0000000004d2', $none, 'SGD', 'sent', ['deleted_at' => now()]);
-        $deletedLineDraft = $invoice('0199ffff-0000-7000-8000-0000000004d3', $none, 'SGD', 'draft');
-        $line('0199ffff-0000-7000-8000-0000000004e1', $deletedLineDraft, ['deleted_at' => now()]);
-
-        $migration->up();
-
-        $currency = fn (string $table, string $id) => DB::table($table)->where('id', $id)->value('currency');
-        $this->assertSame('IDR', $currency('job_orders', $idr));
-        $this->assertSame('IDR', $currency('invoices', $idrDraft), 'the untouched master draft follows its job order');
-        $this->assertSame('SGD', $currency('job_orders', $sgd));
-        $this->assertSame('USD', $currency('job_orders', $mixed));
-        $this->assertSame('USD', $currency('job_orders', $none));
-        $this->assertSame('USD', $currency('invoices', $emptyDraft));
-        $this->assertSame('USD', $currency('invoices', $deletedLineDraft));
     }
 }

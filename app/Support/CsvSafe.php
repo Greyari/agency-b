@@ -3,12 +3,22 @@
 namespace App\Support;
 
 /**
- * Spreadsheet formula injection: a cell that starts with = + - @ (or a tab/CR) is evaluated by Excel and LibreOffice.
- * A user can choose their own name, so an export must not hand that back as a formula. The conventional defence is a
- * leading apostrophe, which spreadsheet programs treat as "text".
+ * ============================================================================
+ * Class CsvSafe
+ * ============================================================================
+ * Deskripsi: Pelindung dari spreadsheet formula injection pada ekspor CSV/XLSX.
+ *            Sel yang diawali `=`, `+`, `-`, `@`, `\t`, atau `\r` dapat dieksekusi
+ *            sebagai rumus oleh Excel/LibreOffice sehingga diawali tanda petik tunggal.
+ * ============================================================================
  */
 final class CsvSafe
 {
+    /**
+     * Menambahkan awalan apostrof (`'`) jika nilai string dimulai karakter formula.
+     *
+     * @param  mixed  $value  Nilai sel mentah
+     * @return mixed Nilai sel aman untuk spreadsheet
+     */
     public static function cell(mixed $value): mixed
     {
         if (! is_string($value) || $value === '') {

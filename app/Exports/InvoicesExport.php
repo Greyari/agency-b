@@ -11,21 +11,48 @@ use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
 
 /**
- * One row per invoice, newest first like the screen it is exported from, narrowed by the same filters as GET invoices. The
- * lines are one cell. A spreadsheet cell holds 32,767 characters and the largest real invoice has 429 lines, so the cell is cut:
- * a cell beyond the limit is cut by PhpSpreadsheet without a word. Free text goes through CsvSafe, because Excel reads a
- * leading = + - or @ as a formula.
+ * ============================================================================
+ * Class InvoicesExport
+ * ============================================================================
+ * Deskripsi: Definisi ekspor Excel daftar invoice (satu baris per invoice, urut
+ *            terbaru) menggunakan filter yang sama dengan `GET /invoices`.
+ *            Kolom baris tagihan dipotong aman di bawah batas 32.767 karakter sel
+ *            Excel dan teks bebas disanitasi melalui `CsvSafe::cell()`.
+ *
+ * ALUR KERJA (EXCEL EXPORT FLOW):
+ * 1. `collection()` : Mengambil invoice terfilter beserta relasi `lines.category` dan `jobOrder`.
+ * 2. `headings()`   : Menentukan judul kolom lembar kerja.
+ * 3. `map()`        : Memetakan entitas invoice menjadi baris Excel aman dari formula injection.
+ * ============================================================================
  */
 class InvoicesExport implements FromCollection, WithHeadings, WithMapping
 {
-    /** Below the cell limit, with room for the three dots Str::limit adds and the apostrophe CsvSafe may put in front. */
+    // ============================================================================
+    // 1. KONSTANTA & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Below the cell limit (32,767), with room for Str::limit ellipsis and CsvSafe leading apostrophe. */
     private const CELL_LIMIT = 32000;
 
-    /** @param  array<string, mixed>  $filters  already validated (InvoiceController::filterRules) */
+    /**
+     * Inisialisasi ekspor dengan filter tervalidasi.
+     *
+     * @param  array<string, mixed>  $filters  Filter tervalidasi (`InvoiceController::filterRules`)
+     */
     public function __construct(private readonly array $filters = []) {}
+
+    // ============================================================================
+    // 2. IMPLEMENTASI KONTRAK MAATWEBSITE EXCEL (EXPORT HOOKS)
+    // ============================================================================
 
     // maatwebsite/excel 4 types this contract (`collection(): Enumerable`, `map(mixed $row): array`); the untyped
     // declarations this class used to have are a fatal "must be compatible" error on PHP 8.x, so the Excel export crashed.
+
+    /**
+     * Mengambil koleksi invoice terfilter beserta relasi yang dibutuhkan untuk pemetaan.
+     *
+     * @return Enumerable<int, Invoice> Koleksi invoice urut terbaru
+     */
     public function collection(): Enumerable
     {
         return Invoice::query()
@@ -35,6 +62,11 @@ class InvoicesExport implements FromCollection, WithHeadings, WithMapping
             ->get();
     }
 
+    /**
+     * Mengembalikan daftar header kolom spreadsheet.
+     *
+     * @return list<string> Nama kolom baris pertama
+     */
     public function headings(): array
     {
         return [
@@ -52,12 +84,20 @@ class InvoicesExport implements FromCollection, WithHeadings, WithMapping
         ];
     }
 
+    /**
+     * Memetakan satu model `Invoice` menjadi baris array spreadsheet yang aman.
+     *
+     * @param  mixed  $invoice  Model `Invoice`
+     * @return list<mixed> Nilai kolom terurut
+     */
     public function map(mixed $invoice): array
     {
+        // [Tahap 1] Gabungkan rincian baris invoice menjadi ringkasan teks tunggal
         $lines = $invoice->lines
             ->map(fn ($line) => $line->description.' ('.($line->category->name ?? 'Discount').'): '.$line->amount)
             ->implode(', ');
 
+        // [Tahap 2] Sanitasi teks bebas melalui CsvSafe agar aman dari formula injection Excel
         return [
             $invoice->display_number,
             $invoice->type,

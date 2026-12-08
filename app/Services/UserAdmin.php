@@ -9,17 +9,32 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 /**
- * Rules shared by everything an administrator does to accounts: the filtered list (also behind export and
- * "select every match"), the guard that never lets the last administrator disappear, and the audit shape of a change.
+ * ============================================================================
+ * Class UserAdmin
+ * ============================================================================
+ * Deskripsi: Aturan bersama administrasi akun pengguna: filter daftar (digunakan
+ *            juga oleh ekspor & aksi massal "select all"), guard pencegah hilangnya
+ *            administrator aktif terakhir, dan format diff audit perubahan akun.
+ * ============================================================================
  */
 class UserAdmin
 {
+    // ============================================================================
+    // 1. KONSTANTA & ATURAN FILTER (CONSTANTS & VALIDATION)
+    // ============================================================================
+
+    /** Kolom yang diizinkan untuk pengurutan daftar pengguna. */
     public const SORTABLE = ['name', 'email', 'role', 'is_active', 'last_login_at', 'created_at'];
 
-    /** Most rows a single import, batch or "select all matching" will touch. */
+    /** Batas maksimum baris untuk satu impor, aksi batch, atau "select all matching". */
     public const MAX_ROWS = 500;
 
-    /** Validation for the list filters, reused by index, export and batch "select all". @return array<string, mixed> */
+    /**
+     * Aturan validasi filter daftar pengguna (dipakai ulang oleh index, export, dan batch).
+     *
+     * @param  string  $prefix  Prefiks nama field (opsional untuk payload nested)
+     * @return array<string, mixed> Aturan validasi Laravel
+     */
     public static function filterRules(string $prefix = ''): array
     {
         return [
@@ -29,9 +44,17 @@ class UserAdmin
         ];
     }
 
+    // ============================================================================
+    // 2. PENYUSUNAN QUERY & EKSTRAKSI FILTER (QUERY BUILDER)
+    // ============================================================================
+
     /**
-     * @param  array{search?: ?string, role?: ?string, status?: ?string}  $filters
-     * @return Builder<User>
+     * Menyusun query `User` terfilter dengan urutan deterministik (`id` sebagai tie-breaker).
+     *
+     * @param  array{search?: ?string, role?: ?string, status?: ?string}  $filters  Filter aktif
+     * @param  string|null  $sort  Kolom urutan
+     * @param  string|null  $dir  Arah urutan (`asc` / `desc`)
+     * @return Builder<User> Query builder Eloquent
      */
     public function query(array $filters, ?string $sort = null, ?string $dir = null): Builder
     {
@@ -50,18 +73,28 @@ class UserAdmin
         return $query->orderBy($column, $direction)->orderBy('id');
     }
 
-    /** The list filters present in the request, in the shape query() takes. @return array<string, string> */
+    /**
+     * Mengekstrak filter aktif dari request dalam format yang diterima `query()`.
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @return array<string, string> Filter terisi
+     */
     public function filtersFrom(Request $request): array
     {
         return array_filter($request->only(['search', 'role', 'status']), fn ($v) => filled($v));
     }
 
+    // ============================================================================
+    // 3. GUARD ADMIN TERAKHIR & AUDIT HELPER (GUARDS & AUDIT)
+    // ============================================================================
+
     /**
-     * Would applying `$changes` to `$user` leave the system without an active administrator? True only when this
-     * user is currently an active administrator, the change makes them one no longer, and nobody else is.
-     * The API's own self-protection already stops the common case; this is the backstop for every other route in.
+     * Memeriksa apakah penerapan `$changes` pada `$user` akan membuat sistem tidak
+     * memiliki satu pun administrator aktif.
      *
-     * @param  array{role?: string, is_active?: bool}  $changes
+     * @param  User  $user  Akun target
+     * @param  array{role?: string, is_active?: bool}  $changes  Rencana perubahan role/status
+     * @return bool True jika akan menghabiskan admin aktif terakhir
      */
     public function leavesNoActiveAdmin(User $user, array $changes): bool
     {
@@ -79,11 +112,11 @@ class UserAdmin
     }
 
     /**
-     * Field-by-field before/after for the audit trail. Only fields that actually changed; never a secret.
+     * Menghitung pasangan perubahan nilai lama vs baru per field untuk jejak audit.
      *
-     * @param  array<string, mixed>  $before
-     * @param  array<string, mixed>  $after
-     * @return array<string, array{old: mixed, new: mixed}>
+     * @param  array<string, mixed>  $before  Nilai sebelum perubahan
+     * @param  array<string, mixed>  $after  Nilai sesudah perubahan
+     * @return array<string, array{old: mixed, new: mixed}> Field yang benar-benar berubah
      */
     public function diff(array $before, array $after): array
     {
@@ -98,7 +131,15 @@ class UserAdmin
         return $changes;
     }
 
-    /** Audit an administrator's action on one account. @param  array<string, mixed>  $properties */
+    /**
+     * Mencatat aksi administrator terhadap satu akun ke kanal `Audit::ADMIN`.
+     *
+     * @param  User  $actor  Administrator pelaku aksi
+     * @param  string  $event  Nama event audit
+     * @param  User  $target  Akun sasaran
+     * @param  string  $description  Prefiks deskripsi aksi
+     * @param  array<string, mixed>  $properties  Properti tambahan
+     */
     public function audit(User $actor, string $event, User $target, string $description, array $properties = []): void
     {
         Audit::record(Audit::ADMIN, $event, $description.' '.$target->email, $target, $properties, $actor);

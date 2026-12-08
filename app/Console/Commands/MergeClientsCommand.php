@@ -10,33 +10,50 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Merge duplicate clients into one survivor.
+ * ============================================================================
+ * Class MergeClientsCommand
+ * ============================================================================
+ * Deskripsi: Perintah Artisan (`agency:merge-clients`) untuk menggabungkan
+ *            rekaman klien duplikat ke satu klien utama (survivor). Memindahkan
+ *            job order (termasuk snapshot `owner_name`), memindahkan tarif katalog
+ *            (`service_item_prices`), serta men-soft-delete klien duplikat.
  *
- * The same principal is often entered twice under slightly different names, so
- * its job orders end up split across two `clients` rows. This re-points every
- * job order to the survivor and soft-deletes the duplicates.
- *
- * `job_orders.owner_name` is a denormalised snapshot taken when the call was
- * created, so it is rewritten too — otherwise the board and the invoices would
- * keep showing the merged-away spelling.
- *
- * Catalog prices (service_item_prices) of the merged clients move to the survivor
- * as well. Two clients' price lists may overlap in time for the same item and
- * currency, which would leave the survivor with two prices for one day: the
- * command then stops before changing anything and names the colliding items, so
- * the operator can end or delete one of the prices first.
+ * ALUR KERJA (CLIENT MERGE FLOW):
+ * 1. Validasi keberadaan klien survivor dan seluruh ID klien duplikat.
+ * 2. Periksa tabrakan periode tarif katalog (`priceCollisions()`) untuk item dan
+ *    mata uang yang sama; batalkan tanpa perubahan bila ada bentrokan tanggal.
+ * 3. Dalam transaksi ber-lock `ServiceItem` (urut ID): arahkan ulang `JobOrder`,
+ *    pindahkan `ServiceItemPrice` satu per satu (untuk audit trail), lalu hapus
+ *    klien duplikat.
+ * ============================================================================
  */
 class MergeClientsCommand extends Command
 {
+    // ============================================================================
+    // 1. KONFIGURASI SIGNATURE (SIGNATURE)
+    // ============================================================================
+
+    /** @var string */
     protected $signature = 'agency:merge-clients
         {survivor : ID of the client to keep}
         {merged* : IDs of the duplicate clients to merge into the survivor}
         {--dry-run : Report what would change without writing anything}';
 
+    /** @var string */
     protected $description = 'Merge duplicate clients into one survivor, re-pointing their job orders';
 
+    // ============================================================================
+    // 2. EKSEKUSI PERINTAH (COMMAND HANDLER)
+    // ============================================================================
+
+    /**
+     * Memvalidasi argumen, mendeteksi bentrokan tarif, dan menjalankan penggabungan klien.
+     *
+     * @return int Kode keluar Artisan (`SUCCESS` atau `FAILURE`)
+     */
     public function handle(): int
     {
+        // [Tahap 1] Validasi survivor dan daftar ID klien yang akan digabungkan
         $survivorId = $this->argument('survivor');
         $mergedIds = array_values(array_filter(
             $this->argument('merged'),
@@ -68,6 +85,7 @@ class MergeClientsCommand extends Command
             return self::FAILURE;
         }
 
+        // [Tahap 2] Tampilkan ringkasan dampak sebelum eksekusi
         $affected = JobOrder::whereIn('owner_id', $mergedIds)->count();
         $prices = ServiceItemPrice::whereIn('client_id', $mergedIds)->count();
 
@@ -78,6 +96,7 @@ class MergeClientsCommand extends Command
         $this->line("Job orders to re-point: {$affected}");
         $this->line("Catalog prices to move: {$prices}");
 
+        // [Tahap 3] Evaluasi bentrokan tarif (dry-run tanpa lock, atau transaksi nyata ber-lock)
         if ($this->option('dry-run')) {
             // Writes nothing, so it needs no locks. A dry run that promised a merge the real run refuses is useless.
             $collisions = $this->priceCollisions($survivor->id, $mergedIds);
@@ -107,17 +126,18 @@ class MergeClientsCommand extends Command
         return self::SUCCESS;
     }
 
+    // ============================================================================
+    // 3. HELPER TRANSAKSI & DETEKSI BENTROKAN TARIF (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * The write half, run inside the caller's transaction. Takes the same row lock on every involved catalog item that
-     * each price writer of the API takes (ServiceItemPriceController), in id order, and only then checks for collisions,
-     * so a price created through the API meanwhile cannot slip between the check and the move. Returns the collisions;
-     * when there are any, nothing has been written.
+     * Bagian tulis di dalam transaksi pemanggil. Mengunci `ServiceItem` terkait dalam
+     * urutan ID yang sama dengan penulis harga API (`ServiceItemPriceController`),
+     * memeriksa ulang bentrokan, lalu memindahkan job order, tarif, dan menghapus duplikat.
      *
-     * The items are the ones that hold a price of the survivor or of a merged client when the transaction starts: a
-     * collision needs two of those clients on one item, so an item outside this set has nothing to collide.
-     *
-     * @param  list<string>  $mergedIds
-     * @return list<string>
+     * @param  Client  $survivor  Klien utama yang dipertahankan
+     * @param  list<string>  $mergedIds  Daftar ID klien duplikat
+     * @return list<string> Daftar bentrokan tarif; kosong jika merge berhasil
      */
     private function merge(Client $survivor, array $mergedIds): array
     {
@@ -147,13 +167,12 @@ class MergeClientsCommand extends Command
     }
 
     /**
-     * Pairs of catalog prices that would overlap once the merged clients' prices belong to the survivor: the same
-     * item and currency, held by two DIFFERENT clients among the survivor and the merged ones, with a shared day.
-     * Periods are inclusive and a missing end is open-ended. Overlaps inside one client's own list are not the
-     * merge's doing and are not reported.
+     * Mencari pasangan tarif katalog yang akan tumpang tindih setelah penggabungan
+     * (item dan mata uang sama, dimiliki oleh dua klien berbeda dengan rentang tanggal beririsan).
      *
-     * @param  list<string>  $mergedIds
-     * @return list<string> one line per colliding pair
+     * @param  string  $survivorId  ID klien utama
+     * @param  list<string>  $mergedIds  Daftar ID klien duplikat
+     * @return list<string> Satu baris deskripsi per pasangan bertabrakan
      */
     private function priceCollisions(string $survivorId, array $mergedIds): array
     {
@@ -182,6 +201,13 @@ class MergeClientsCommand extends Command
         return $collisions;
     }
 
+    /**
+     * Memeriksa apakah dua rentang tanggal berlaku tarif saling beririsan (inklusif).
+     *
+     * @param  ServiceItemPrice  $a  Tarif pertama
+     * @param  ServiceItemPrice  $b  Tarif kedua
+     * @return bool True jika ada minimal satu hari beririsan
+     */
     private function overlap(ServiceItemPrice $a, ServiceItemPrice $b): bool
     {
         $aFrom = $a->valid_from->format('Y-m-d');
@@ -192,6 +218,12 @@ class MergeClientsCommand extends Command
         return ($aTo === null || $aTo >= $bFrom) && ($bTo === null || $bTo >= $aFrom);
     }
 
+    /**
+     * Memformat periode berlaku tarif untuk pesan diagnostik CLI.
+     *
+     * @param  ServiceItemPrice  $price  Tarif katalog
+     * @return string Rentang tanggal terbaca manusia
+     */
     private function period(ServiceItemPrice $price): string
     {
         return $price->valid_from->format('Y-m-d').' to '.($price->valid_to?->format('Y-m-d') ?? 'open end');

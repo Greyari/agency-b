@@ -6,21 +6,56 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Who may do what. Defaults come from config/permissions.php; an administrator's saved matrix (app_settings
- * key `role_permissions`) overrides them. See that config file for the two rules nothing can break.
+ * ============================================================================
+ * Class PermissionRegistry
+ * ============================================================================
+ * Deskripsi: Pusat evaluasi & pengelolaan matrix kapabilitas RBAC. Nilai default
+ *            diambil dari `config/permissions.php`, sedangkan override admin
+ *            disimpan di `app_settings` (`role_permissions`) dan di-cache selamanya
+ *            dengan cache-key berbasis hash definisi `config('permissions.capabilities')`.
+ *
+ * ALUR KERJA (PERMISSION MATRIX FLOW):
+ * 1. `allows()` / `forRole()` : Evaluasi izin cepat (memoized in-memory + cache).
+ * 2. `describe()` : Menyusun payload matrix lengkap untuk layar Roles.
+ * 3. `update()`   : Memvalidasi guard rail (`Admin` selalu punya semua izin,
+ *                   kapabilitas `locked` tidak boleh didelegasikan), menyimpan,
+ *                   mengembalikan diff untuk audit, dan mem-flush cache.
+ * ============================================================================
  */
 class PermissionRegistry
 {
+    // ============================================================================
+    // 1. KONSTANTA, MEMO & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Kunci penyimpanan matrix pada tabel `app_settings`. */
     public const SETTING = 'role_permissions';
 
+    /** Prefiks kunci cache matrix izin. */
     private const CACHE_KEY = 'agency.permissions.matrix';
 
     /** @var array<string, list<string>>|null */
     private ?array $memo = null;
 
+    /**
+     * Inisialisasi registry izin dengan store pengaturan aplikasi.
+     *
+     * @param  AppSettings  $settings  Penyimpanan pengaturan aplikasi
+     */
     public function __construct(private readonly AppSettings $settings) {}
 
-    /** Whether `$role` holds `$capability`. An unknown capability is denied for everyone but never silently allowed. */
+    // ============================================================================
+    // 2. EVALUASI IZIN & PEMBACAAN MATRIX (READ & AUTHORIZATION)
+    // ============================================================================
+
+    /**
+     * Memeriksa apakah `$role` memegang `$capability`. Kapabilitas tak dikenal
+     * selalu ditolak bagi siapa pun.
+     *
+     * @param  string|null  $role  Nama role pengguna
+     * @param  string  $capability  Kunci kapabilitas
+     * @return bool True jika diizinkan
+     */
     public function allows(?string $role, string $capability): bool
     {
         if ($role === null) {
@@ -34,7 +69,12 @@ class PermissionRegistry
         return in_array($role, $this->matrix()[$capability] ?? [], true);
     }
 
-    /** @return list<string> capability keys the role holds */
+    /**
+     * Mengembalikan seluruh kunci kapabilitas yang dimiliki suatu role.
+     *
+     * @param  string|null  $role  Nama role pengguna
+     * @return list<string> Daftar kapabilitas yang diizinkan
+     */
     public function forRole(?string $role): array
     {
         return collect(array_keys(config('permissions.capabilities')))
@@ -44,9 +84,9 @@ class PermissionRegistry
     }
 
     /**
-     * Effective matrix: capability => roles holding it (Admin always included).
+     * Mengembalikan matrix izin efektif (`capability => list<role>`, selalu menyertakan `Admin`).
      *
-     * @return array<string, list<string>>
+     * @return array<string, list<string>> Matrix izin aktif
      */
     public function matrix(): array
     {
@@ -54,7 +94,7 @@ class PermissionRegistry
     }
 
     /**
-     * What the Roles screen renders: every capability with its group, label, lock flag and holders.
+     * Menyusun metadata lengkap untuk layar manajemen Roles di SPA.
      *
      * @return array{roles: list<string>, capabilities: list<array<string, mixed>>}
      */
@@ -74,14 +114,23 @@ class PermissionRegistry
         ];
     }
 
+    // ============================================================================
+    // 3. PEMBARUAN MATRIX & MANAJEMEN CACHE (MUTATION & CACHE)
+    // ============================================================================
+
     /**
-     * Save a new matrix. Validated here, not in the controller, so no caller can bypass the guard rails.
+     * Memvalidasi dan menyimpan matrix izin baru, sekaligus menegakkan guard rail
+     * agar tidak ada pemanggil yang dapat membypass aturan keamanan.
      *
-     * @param  array<string, mixed>  $submitted  capability => list of roles
-     * @return array<string, array{added: list<string>, removed: list<string>}> what changed, for the audit trail
+     * @param  array<string, mixed>  $submitted  Peta `capability => list<role>`
+     * @param  string|null  $by  Identitas pengubah
+     * @return array<string, array{added: list<string>, removed: list<string>}> Diff perubahan untuk audit trail
+     *
+     * @throws ValidationException Jika role/kapabilitas tidak valid atau melanggar kunci admin
      */
     public function update(array $submitted, ?string $by): array
     {
+        // [Tahap 1] Validasi seluruh kapabilitas, daftar role valid, dan aturan locked Admin-only
         $capabilities = config('permissions.capabilities');
         $validRoles = config('permissions.roles');
         $errors = [];
@@ -115,6 +164,7 @@ class PermissionRegistry
             throw ValidationException::withMessages($errors);
         }
 
+        // [Tahap 2] Hitung selisih penambahan/pencabutan role per kapabilitas untuk log audit
         $before = $this->matrix();
         $changes = [];
 
@@ -127,31 +177,42 @@ class PermissionRegistry
             }
         }
 
+        // [Tahap 3] Simpan ke app_settings dan bersihkan memo/cache
         $this->settings->put(self::SETTING, $next, $by);
         $this->flush();
 
         return $changes;
     }
 
+    /**
+     * Menghapus memo in-memory dan cache persisten matrix izin.
+     */
     public function flush(): void
     {
         $this->memo = null;
         Cache::forget($this->cacheKey());
     }
 
+    // ============================================================================
+    // 4. HELPER CACHE KEY & PENYUSUNAN MATRIX (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * The key names the capability definitions the matrix was built from: every key with its default roles and its
-     * locked flag (build() reads all three). A deploy that adds, renames, regrants by default or locks a capability
-     * therefore starts from a fresh matrix. A cached one would lack a new key, which 403s every non-Admin on it and
-     * 500s the Roles screen (undefined array key), or keep an old default forever, until someone flushed the cache.
-     * The old container still serving during the swap keeps writing under its own key, never under this one.
+     * Menghasilkan cache key berdasar hash definisi `config/permissions.php` sehingga
+     * deploy dengan kapabilitas baru otomatis membangun matrix segar tanpa flush manual.
+     *
+     * @return string Cache key unik versi definisi kapabilitas
      */
     private function cacheKey(): string
     {
         return self::CACHE_KEY.'.'.substr(sha1(json_encode(config('permissions.capabilities'), JSON_THROW_ON_ERROR)), 0, 12);
     }
 
-    /** @return array<string, list<string>> */
+    /**
+     * Membangun matrix efektif dari konfigurasi bawaan ditambah override tersimpan.
+     *
+     * @return array<string, list<string>> Matrix kapabilitas -> role
+     */
     private function build(): array
     {
         $saved = $this->settings->get(self::SETTING, []);

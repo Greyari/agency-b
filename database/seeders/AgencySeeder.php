@@ -6,13 +6,36 @@ use App\Models\User;
 use Illuminate\Database\Seeder;
 use RuntimeException;
 
+/**
+ * ============================================================================
+ * Class AgencySeeder
+ * ============================================================================
+ * Deskripsi: Membuat akun pengguna awal agensi secara aman tanpa kata sandi
+ * hardcoded di git, dengan pemisahan perilaku antara lingkungan produksi
+ * (satu admin dari `SEED_ADMIN_EMAIL`) dan pengembangan/pengujian lokal.
+ *
+ * ALUR KERJA (SEEDER FLOW):
+ * 1. Validasi keberadaan `SEED_USER_PASSWORD` dari environment; gagalkan keras
+ *    bila kosong atau tidak disetel.
+ * 2. Tentukan daftar akun target berdasarkan environment (`production` vs lokal).
+ * 3. Buat akun hanya jika email belum ada (`firstOrCreate`) agar kata sandi
+ *    operator yang sudah diubah tidak tertimpa saat seeding ulang.
+ * ============================================================================
+ */
 class AgencySeeder extends Seeder
 {
+    // ========================================================================
+    // 1. EKSEKUSI SEEDER
+    // ========================================================================
+
+    /**
+     * Membuat akun operator atau administrator awal sesuai environment.
+     *
+     * @throws RuntimeException Jika `SEED_USER_PASSWORD` atau `SEED_ADMIN_EMAIL` (di produksi) tidak disetel.
+     */
     public function run(): void
     {
-        // No fallback on purpose. The literal default this used to carry was a credential
-        // published in git for admin@agency.local on every environment that forgot to
-        // override it. Failing loudly is the only outcome nobody can ignore by accident.
+        // [Tahap 1] Ambil dan validasi kata sandi awal tanpa nilai fallback hardcoded
         $password = env('SEED_USER_PASSWORD');
 
         if (! is_string($password) || $password === '') {
@@ -23,10 +46,8 @@ class AgencySeeder extends Seeder
             );
         }
 
+        // [Tahap 2] Buat akun secara idempoten (tidak menimpa akun yang sudah ada)
         foreach ($this->accounts() as [$email, $name, $role]) {
-            // Create only. With the password in an updateOrCreate payload every re-run reset
-            // these accounts to SEED_USER_PASSWORD, silently undoing a password an operator
-            // had changed while their tokens stayed valid.
             User::firstOrCreate(
                 ['email' => $email],
                 ['name' => $name, 'role' => $role, 'password' => $password, 'is_active' => true],
@@ -34,15 +55,19 @@ class AgencySeeder extends Seeder
         }
     }
 
+    // ========================================================================
+    // 2. RESOLUSI DAFTAR AKUN TARGET
+    // ========================================================================
+
     /**
-     * Production holds real data, so it gets exactly one administrator, named by
-     * SEED_ADMIN_EMAIL; that Admin creates every real person's account on the Users page.
-     * The per-team accounts below exist for local development and testing only.
+     * Mengembalikan daftar akun awal: satu admin di produksi (`SEED_ADMIN_EMAIL`),
+     * atau satu set akun per tim untuk pengembangan dan pengujian lokal.
      *
      * @return list<array{0: string, 1: string, 2: string}>
      */
     private function accounts(): array
     {
+        // [Tahap 1] Mode produksi hanya membuat satu akun Admin dari environment
         if (app()->isProduction()) {
             $email = env('SEED_ADMIN_EMAIL');
 
@@ -56,6 +81,7 @@ class AgencySeeder extends Seeder
             return [[$email, 'Agency Administrator', 'Admin']];
         }
 
+        // [Tahap 2] Mode non-produksi menyediakan akun contoh untuk setiap peran
         return [
             ['admin@agency.local', 'Agency Administrator', 'Admin'],
             ['ops@agency.local', 'Agency Ops (Ships & Marketing)', 'Ops'],

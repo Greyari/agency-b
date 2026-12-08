@@ -15,17 +15,34 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Local clients directory. Agency owns this data outright: there is no
- * external registry behind it.
+ * ============================================================================
+ * Class ClientController
+ * ============================================================================
+ * Deskripsi: Controller direktori klien/principal lokal Agency (data dimiliki
+ *            sepenuhnya secara lokal tanpa sistem registri eksternal).
+ *
+ * ALUR KERJA (REQUEST FLOW):
+ * 1. `index()`   : Mendukung mode daftar penuh (`{ data }`), resolusi `ids`, atau
+ *                  paginasi untuk dropdown pencarian (`ParsesLookupParams`).
+ * 2. `store()`   : Validasi payload + cek duplikasi nama case-insensitive, lalu simpan.
+ * 3. `update()`  : Perbarui data klien serta selaraskan snapshot `job_orders.owner_name`
+ *                  bila nama klien berubah.
+ * 4. `destroy()` : Tolak hapus (422) jika memiliki job order aktif atau tarif katalog.
+ * ============================================================================
  */
 class ClientController extends Controller
 {
     use ParsesLookupParams;
 
+    // ============================================================================
+    // 1. ENDPOINT DAFTAR & CRUD KLIEN (HTTP HANDLERS)
+    // ============================================================================
+
     /**
-     * No paging parameters → the whole list as `{data}` (the Clients page). `perPage`/`page` → a paginator,
-     * which is what the searchable dropdowns use. `ids` returns exactly those rows (activeOnly does not
-     * apply) so a dropdown can label a saved value that is not on its current page.
+     * Menampilkan daftar klien (daftar utuh, lookup `ids`, atau paginasi).
+     *
+     * @param  Request  $request  Parameter filter (`ids`, `activeOnly`, `search`, `perPage`, `page`)
+     * @return JsonResponse Respons JSON daftar klien atau paginator
      */
     public function index(Request $request): JsonResponse
     {
@@ -54,6 +71,12 @@ class ClientController extends Controller
         return response()->json(['data' => $query->get()]);
     }
 
+    /**
+     * Membuat klien baru setelah memvalidasi keunikan nama case-insensitive.
+     *
+     * @param  Request  $request  Payload camelCase klien
+     * @return JsonResponse Respons JSON `{ data: ... }` (201 Created)
+     */
     public function store(Request $request): JsonResponse
     {
         $data = $this->validatePayload($request);
@@ -65,13 +88,22 @@ class ClientController extends Controller
         return response()->json(['data' => $client], 201);
     }
 
+    /**
+     * Memperbarui data klien dan menyinkronkan snapshot `owner_name` pada job order terkait.
+     *
+     * @param  Request  $request  Payload camelCase klien
+     * @param  Client  $client  Model klien target
+     * @return JsonResponse Respons JSON `{ data: ... }`
+     */
     public function update(Request $request, Client $client): JsonResponse
     {
+        // [Tahap 1] Validasi payload dan perbarui atribut klien
         $data = $this->validatePayload($request, $client);
 
         $client->updated_by = $request->user()?->name;
         $client->update($data);
 
+        // [Tahap 2] Ikuti perubahan nama pada snapshot owner_name di seluruh job order
         // Job orders keep a denormalised owner_name snapshot for lists —
         // follow a rename so old calls don't show a stale client name.
         if ($client->wasChanged('name')) {
@@ -83,6 +115,12 @@ class ClientController extends Controller
         return response()->json(['data' => $client->fresh()]);
     }
 
+    /**
+     * Menghapus klien secara soft-delete jika tidak memiliki job order atau tarif katalog.
+     *
+     * @param  Client  $client  Model klien target
+     * @return Response|JsonResponse 204 No Content atau 422 jika masih dirujuk
+     */
     public function destroy(Client $client): Response|JsonResponse
     {
         if (JobOrder::where('owner_id', $client->id)->exists()) {
@@ -103,8 +141,19 @@ class ClientController extends Controller
         return response()->noContent();
     }
 
+    // ============================================================================
+    // 2. HELPER VALIDASI & NORMALISASI PAYLOAD (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * @return array<string, mixed>
+     * Menormalkan payload camelCase ke snake_case, memvalidasi aturan kolom, dan
+     * memeriksa keunikan nama secara case-insensitive (selaras partial unique index PostgreSQL).
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  Client|null  $current  Klien saat ini (saat update) untuk pengecualian unik
+     * @return array<string, mixed> Data tervalidasi siap simpan
+     *
+     * @throws ValidationException Jika nama duplikat atau input tidak valid
      */
     private function validatePayload(Request $request, ?Client $current = null): array
     {

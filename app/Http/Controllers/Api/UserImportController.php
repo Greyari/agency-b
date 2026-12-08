@@ -10,9 +10,27 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
+/**
+ * ============================================================================
+ * Class UserImportController
+ * ============================================================================
+ * Deskripsi: Controller unduhan templat CSV dan unggahan impor massal akun
+ *            operator (`POST /users/import`) dengan dukungan pratinjau (`dry_run`).
+ *
+ * ALUR KERJA (IMPORT FLOW):
+ * 1. `template()` : Mengalirkan templat CSV ber-BOM UTF-8 berisi baris contoh per role.
+ * 2. `store()`    : Memvalidasi file (`csv, txt, xlsx, xls`, maks 2 MB), mengurai
+ *                   baris via `SpreadsheetRows::read()`, lalu menjalankan `UserImporter`.
+ * ============================================================================
+ */
 class UserImportController extends Controller
 {
-    /** GET /users/import/template — the header row and one example per role. */
+    /**
+     * Mengunduh berkas templat CSV impor pengguna beserta satu contoh per role valid.
+     * `GET /users/import/template`.
+     *
+     * @return StreamedResponse Stream unduhan `users-import-template.csv`
+     */
     public function template(): StreamedResponse
     {
         return response()->streamDownload(function () {
@@ -30,7 +48,12 @@ class UserImportController extends Controller
     }
 
     /**
-     * POST /users/import (multipart: file, dry_run). dry_run=1 validates and previews; dry_run=0 creates the valid rows.
+     * Memvalidasi/pratinjau (`dry_run = 1`) atau membuat akun dari unggahan spreadsheet (`dry_run = 0`).
+     * `POST /users/import` (multipart: `file`, `dry_run`).
+     *
+     * @param  Request  $request  Request multipart berisi file & flag `dry_run`
+     * @param  UserImporter  $importer  Layanan parser/validator/pembuat akun impor
+     * @return JsonResponse Ringkasan dan hasil validasi/pembuatan per baris
      */
     public function store(Request $request, UserImporter $importer): JsonResponse
     {

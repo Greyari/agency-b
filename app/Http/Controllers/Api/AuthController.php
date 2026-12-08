@@ -24,22 +24,41 @@ use Illuminate\Validation\ValidationException;
 use Laravel\Passport\RefreshToken;
 
 /**
- * Auth for the Agency SPA — Passport password grant, same flow and response
- * shapes as VesselCert/Master Data so ecosystem frontends share one pattern.
+ * ============================================================================
+ * Class AuthController
+ * ============================================================================
+ * Deskripsi: Controller autentikasi SPA Agency berbasis Laravel Passport password
+ *            grant (login, refresh token, logout, profil mandiri, dan ganti password).
+ *            Setiap login membuka baris `AuthSession` (perangkat, IP, lokasi) agar
+ *            pengguna maupun admin dapat memantau dan mengakhiri sesi aktif.
  *
- * Every sign-in also opens an auth_sessions row (device, address, place) so a person — or an administrator — can
- * see where an account is signed in and end any of it.
+ * ALUR KERJA (AUTH FLOW):
+ * 1. `login()`          : Rate-limit per email|IP -> cek user aktif & hash password ->
+ *                         terbitkan token Passport in-process -> buka `AuthSession` -> audit.
+ * 2. `refresh()`        : Cek apakah sesi asal masih aktif -> rotasi token ->
+ *                         perbarui `access_token_id` & `last_active_at` pada sesi sama.
+ * 3. `logout()`         : Cabut access + refresh token & tutup sesi (`revoked_reason = 'logout'`).
+ * 4. `me()` / `updateProfile()` / `changePassword()` : Operasi akun pribadi pemanggil.
+ * ============================================================================
  */
 class AuthController extends Controller
 {
     use RevokesUserTokens;
 
+    // ============================================================================
+    // 1. ENDPOINT AUTENTIKASI & TOKEN (LOGIN, REFRESH, LOGOUT)
+    // ============================================================================
+
     /**
-     * POST /api/v1/auth/login → { accessToken, refreshToken, userId, name,
-     * email, role, mustChangePassword }.
+     * Mengautentikasi kredensial pengguna dan menerbitkan token Passport + sesi aktif.
+     * `POST /api/v1/auth/login` -> `{ accessToken, refreshToken, userId, name, email, role, ... }`.
+     *
+     * @param  Request  $request  Payload `{ email, password }`
+     * @return JsonResponse Token dan profil pengguna atau error 401/429/500
      */
     public function login(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi payload dan periksa throttle percobaan login (5x per menit per email|IP)
         $data = $request->validate([
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
@@ -55,6 +74,7 @@ class AuthController extends Controller
             ], 429);
         }
 
+        // [Tahap 2] Cari akun secara case-insensitive dan verifikasi status aktif & password
         // Case-insensitive: addresses are stored lower-case, but people type them however they like.
         $user = User::whereRaw('LOWER(email) = ?', [mb_strtolower($data['email'])])->first();
 
@@ -74,6 +94,7 @@ class AuthController extends Controller
 
         RateLimiter::clear($throttleKey);
 
+        // [Tahap 3] Terbitkan token OAuth2 password grant secara in-process
         $tokens = $this->issueToken([
             'grant_type' => 'password',
             'username' => $data['email'],
@@ -85,6 +106,7 @@ class AuthController extends Controller
             return response()->json(['message' => 'Could not issue an access token.'], 500);
         }
 
+        // [Tahap 4] Catat waktu login terakhir, buka baris AuthSession, dan rekam audit
         $user->forceFill(['last_login_at' => now()])->save();
         $this->openSession($request, $user, PassportTokens::accessTokenId($tokens['access_token']));
         Audit::record(Audit::AUTH, 'login', 'Signed in', $user, [], $user);
@@ -97,10 +119,15 @@ class AuthController extends Controller
     }
 
     /**
-     * POST /api/v1/auth/refresh — body { refreshToken }.
+     * Memperbarui access token menggunakan refresh token selama sesi belum dicabut.
+     * `POST /api/v1/auth/refresh` — body `{ refreshToken }`.
+     *
+     * @param  Request  $request  Payload `{ refreshToken }`
+     * @return JsonResponse Pasangan token baru atau 401 jika tidak valid/dicabut
      */
     public function refresh(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi payload dan periksa apakah sesi token sebelumnya sudah dicabut
         $data = $request->validate([
             'refreshToken' => ['required', 'string'],
         ]);
@@ -113,6 +140,7 @@ class AuthController extends Controller
             return response()->json(['message' => 'Invalid or expired refresh token.'], 401);
         }
 
+        // [Tahap 2] Tukar refresh token melalui endpoint internal Passport /oauth/token
         $tokens = $this->issueToken([
             'grant_type' => 'refresh_token',
             'refresh_token' => $data['refreshToken'],
@@ -123,6 +151,7 @@ class AuthController extends Controller
             return response()->json(['message' => 'Invalid or expired refresh token.'], 401);
         }
 
+        // [Tahap 3] Perbarui access_token_id pada sesi yang sama tanpa membuat sesi baru
         $newTokenId = PassportTokens::accessTokenId($tokens['access_token']);
 
         if ($session !== null) {
@@ -137,7 +166,11 @@ class AuthController extends Controller
     }
 
     /**
-     * POST /api/v1/auth/logout
+     * Mengakhiri sesi login saat ini serta mencabut access token & refresh token terkait.
+     * `POST /api/v1/auth/logout`.
+     *
+     * @param  Request  $request  Payload HTTP terautentikasi
+     * @return Response 204 No Content
      */
     public function logout(Request $request): Response
     {
@@ -155,8 +188,16 @@ class AuthController extends Controller
         return response()->noContent();
     }
 
+    // ============================================================================
+    // 2. ENDPOINT PROFIL & GANTI PASSWORD MANDIRI (SELF-SERVICE ACCOUNT)
+    // ============================================================================
+
     /**
-     * GET /api/v1/auth/me
+     * Mengembalikan profil pengguna terautentikasi beserta daftar kapabilitas aktifnya.
+     * `GET /api/v1/auth/me`.
+     *
+     * @param  Request  $request  Payload HTTP terautentikasi
+     * @return JsonResponse Payload profil & izin pengguna
      */
     public function me(Request $request): JsonResponse
     {
@@ -164,18 +205,22 @@ class AuthController extends Controller
     }
 
     /**
-     * PUT /api/v1/auth/profile — the signed-in user's own name, phone and language. There is no id in the
-     * route and nothing but these three fields is read from the body, so it cannot be pointed at another
-     * account or used to change a role, an e-mail address or the active flag.
+     * Memperbarui nama, telepon, dan preferensi bahasa milik pengguna sendiri.
+     * `PUT /api/v1/auth/profile` (tidak pernah membaca role, email, atau is_active).
+     *
+     * @param  Request  $request  Payload `{ name, phone, locale }`
+     * @return JsonResponse Profil terbaru pengguna
      */
     public function updateProfile(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi hanya tiga kolom profil yang boleh diubah sendiri
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'max:50', 'regex:/^[0-9+()\-.\s]{5,50}$/'],
             'locale' => ['nullable', Rule::in(['en', 'id'])],
         ]);
 
+        // [Tahap 2] Simpan perubahan dan catat selisih field ke log auth bila berubah
         $user = $request->user();
         $before = $user->only(['name', 'phone', 'locale']);
 
@@ -198,10 +243,18 @@ class AuthController extends Controller
     }
 
     /**
-     * POST /api/v1/auth/change-password — { currentPassword, newPassword }.
+     * Mengganti password pengguna saat ini, menghapus status `must_change_password`,
+     * serta mencabut seluruh sesi perangkat lain kecuali token saat ini.
+     * `POST /api/v1/auth/change-password` — `{ currentPassword, newPassword }`.
+     *
+     * @param  Request  $request  Payload `{ currentPassword, newPassword }`
+     * @return Response|JsonResponse 204 No Content atau 429/422
+     *
+     * @throws ValidationException Jika password saat ini salah
      */
     public function changePassword(Request $request): Response|JsonResponse
     {
+        // [Tahap 1] Periksa rate limiter percobaan ganti password per user ID
         $user = $request->user();
         $throttleKey = 'password-change:'.$user->id;
 
@@ -211,6 +264,7 @@ class AuthController extends Controller
             ], 429);
         }
 
+        // [Tahap 2] Validasi aturan password baru dan verifikasi password lama
         $data = $request->validate([
             'currentPassword' => ['required', 'string'],
             'newPassword' => ['required', 'string', 'different:currentPassword', PasswordRule::defaults()],
@@ -224,6 +278,7 @@ class AuthController extends Controller
 
         RateLimiter::clear($throttleKey);
 
+        // [Tahap 3] Simpan password baru, cabut sesi lain, dan catat audit
         $user->forceFill([
             'password' => $data['newPassword'], // hashed by the model cast
             'must_change_password' => false,
@@ -236,8 +291,15 @@ class AuthController extends Controller
         return response()->noContent();
     }
 
+    // ============================================================================
+    // 3. HELPER PAYLOAD, SESI & DISPATCH TOKEN INTERNAL (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * @return array<string, mixed>
+     * Menyusun payload profil pengguna dan daftar kapabilitas efektifnya.
+     *
+     * @param  User  $user  Akun pengguna
+     * @return array<string, mixed> Payload profil camelCase untuk SPA
      */
     private function userPayload(User $user): array
     {
@@ -253,6 +315,13 @@ class AuthController extends Controller
         ];
     }
 
+    /**
+     * Membuka baris `AuthSession` baru untuk mencatat perangkat, IP, dan lokasi login.
+     *
+     * @param  Request  $request  Payload HTTP login
+     * @param  User  $user  Akun pengguna
+     * @param  string|null  $tokenId  ID access token Passport baru
+     */
     private function openSession(Request $request, User $user, ?string $tokenId): void
     {
         $agent = (string) $request->userAgent();
@@ -271,10 +340,11 @@ class AuthController extends Controller
     }
 
     /**
-     * Mint tokens via an in-process dispatch to Passport's /oauth/token —
-     * client credentials never leave the server.
+     * Menerbitkan token melalui sub-request internal ke `/oauth/token` Passport
+     * agar `client_id` dan `client_secret` tidak pernah keluar dari server.
      *
-     * @return array<string, mixed>|null
+     * @param  array<string, mixed>  $params  Parameter OAuth2 token request
+     * @return array<string, mixed>|null Respons token Passport atau null jika gagal
      */
     private function issueToken(array $params): ?array
     {

@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/filesystems.php
+ *
+ * @description Konfigurasi disk penyimpanan berkas (`local`, `public`, `s3`,
+ *              dan `azure` Blob Storage untuk lampiran job sheet & arsip audit).
+ * ============================================================================
+ */
+
 return [
 
     /*

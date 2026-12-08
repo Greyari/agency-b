@@ -10,22 +10,40 @@ use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
- * Bulk fixtures for the Playwright suite in agency-web-react/e2e: enough clients, vessels and job orders
- * to prove that dropdowns and lists behave with thousands of rows.
+ * ============================================================================
+ * Class E2eFixtureSeeder
+ * ============================================================================
+ * Deskripsi: Menghasilkan data dummy massal (klien, kapal, dan job order)
+ * untuk pengujian Playwright di `agency-web-react/e2e` pada database SQLite.
  *
- * Refuses to run anywhere except a SQLite database, so it can never be pointed at the demo or production
- * PostgreSQL by accident. Idempotent: rows carry the "E2E " name prefix and only the missing ones are added.
- *
- *   php artisan db:seed --class=E2eFixtureSeeder          (E2E_CLIENTS / E2E_VESSELS / E2E_JOB_ORDERS tune the counts)
+ * ALUR KERJA (SEEDER FLOW):
+ * 1. Tolak eksekusi jika koneksi default bukan `sqlite` demi melindungi DB bersama.
+ * 2. Tentukan jumlah target dari `withCounts()` atau variabel environment.
+ * 3. Tambahkan kekurangan baris berawalan `E2E ` secara deterministik dalam transaksi.
+ * ============================================================================
  */
 class E2eFixtureSeeder extends Seeder
 {
+    // ========================================================================
+    // 1. KONSTANTA & PROPERTI
+    // ========================================================================
+
     private const PREFIX = 'E2E ';
 
     /** @var array{0: int, 1: int, 2: int}|null */
     private ?array $counts = null;
 
-    /** Override the env-driven counts (used by the test suite). */
+    // ========================================================================
+    // 2. KONFIGURASI & EKSEKUSI SEEDER
+    // ========================================================================
+
+    /**
+     * Menentukan jumlah fixture secara eksplisit (digunakan oleh suite pengujian).
+     *
+     * @param  int  $clients  Jumlah target klien E2E
+     * @param  int  $vessels  Jumlah target kapal E2E
+     * @param  int  $jobOrders  Jumlah target job order E2E
+     */
     public function withCounts(int $clients, int $vessels, int $jobOrders): static
     {
         $this->counts = [$clients, $vessels, $jobOrders];
@@ -33,8 +51,14 @@ class E2eFixtureSeeder extends Seeder
         return $this;
     }
 
+    /**
+     * Menjalankan generator fixture E2E secara atomik dan idempoten di SQLite.
+     *
+     * @throws RuntimeException Jika koneksi database default bukan SQLite.
+     */
     public function run(): void
     {
+        // [Tahap 1] Jaga agar seeder massal tidak pernah menyentuh PostgreSQL demo/produksi
         if (config('database.default') !== 'sqlite') {
             throw new RuntimeException(
                 'E2eFixtureSeeder only runs on SQLite (database.default='.config('database.default').'). '
@@ -42,6 +66,7 @@ class E2eFixtureSeeder extends Seeder
             );
         }
 
+        // [Tahap 2] Kunci seed RNG dan baca kuota entitas
         mt_srand(42);
         [$clients, $vessels, $calls] = $this->counts ?? [
             (int) env('E2E_CLIENTS', 1500),
@@ -49,6 +74,7 @@ class E2eFixtureSeeder extends Seeder
             (int) env('E2E_JOB_ORDERS', 400),
         ];
 
+        // [Tahap 3] Jalankan pengisian bertahap di dalam transaksi tunggal
         DB::transaction(function () use ($clients, $vessels, $calls) {
             $this->clients($clients);
             $this->vessels($vessels);
@@ -56,6 +82,13 @@ class E2eFixtureSeeder extends Seeder
         });
     }
 
+    // ========================================================================
+    // 3. HELPER GENERATOR DATA
+    // ========================================================================
+
+    /**
+     * Melengkapi data klien berawalan `E2E ` hingga mencapai kuota `$wanted`.
+     */
     private function clients(int $wanted): void
     {
         $have = Client::where('name', 'like', self::PREFIX.'%')->count();
@@ -69,6 +102,9 @@ class E2eFixtureSeeder extends Seeder
         }
     }
 
+    /**
+     * Melengkapi data kapal berawalan `E2E ` hingga mencapai kuota `$wanted`.
+     */
     private function vessels(int $wanted): void
     {
         $have = AgencyVessel::where('name', 'like', self::PREFIX.'%')->count();
@@ -82,6 +118,9 @@ class E2eFixtureSeeder extends Seeder
         }
     }
 
+    /**
+     * Melengkapi data job order yang tertaut ke kapal dan klien E2E hingga kuota `$wanted`.
+     */
     private function jobOrders(int $wanted): void
     {
         $have = JobOrder::where('vessel_name', 'like', self::PREFIX.'%')->count();
@@ -110,6 +149,9 @@ class E2eFixtureSeeder extends Seeder
         }
     }
 
+    /**
+     * Memilih kata acak untuk nama klien dan kapal dummy.
+     */
     private function word(): string
     {
         $words = ['Pacific', 'Eastern', 'Global', 'Ocean', 'Star', 'Maritime', 'Harbour', 'Anchor', 'Neptune', 'Orient',
@@ -118,6 +160,9 @@ class E2eFixtureSeeder extends Seeder
         return $words[mt_rand(0, count($words) - 1)];
     }
 
+    /**
+     * Memilih akhiran jenis perusahaan maritim secara acak.
+     */
     private function kind(): string
     {
         $kinds = ['Shipping Pte Ltd', 'Marine Services', 'Offshore Ltd', 'Tankers Co', 'Navigation SA', 'Lines', 'Bulk Carriers'];

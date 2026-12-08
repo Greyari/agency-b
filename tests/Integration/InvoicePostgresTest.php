@@ -9,16 +9,14 @@ use App\Models\JobOrder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
-use RuntimeException;
 use Tests\Concerns\BuildsInvoices;
 
 /**
  * What only the production database can prove about the invoice tables: the ceilings fit numeric(15,2), the foreign keys and
- * unique indexes refuse, a malformed value is answered rather than crashed on (22P02, 22003, 22008), and the destructive
- * migration really runs on PostgreSQL, whose uuid primary keys, constraint names and partial indexes differ from SQLite's.
+ * unique indexes refuse, a malformed value is answered rather than crashed on (22P02, 22003, 22008), and the consolidated
+ * constraints and partial unique index match PostgreSQL expectations.
  */
 final class InvoicePostgresTest extends PostgresTestCase
 {
@@ -240,62 +238,22 @@ final class InvoicePostgresTest extends PostgresTestCase
         }
     }
 
-    /* ── the migration ─────────────────────────────────────────────────────── */
+    /* ── the consolidated schema ───────────────────────────────────────────── */
 
-    public function test_the_migration_runs_on_postgres_with_the_guard_and_the_names(): void
+    public function test_the_consolidated_invoicing_constraints_and_partial_index_exist_on_postgres(): void
     {
-        $migration = require database_path('migrations/2026_11_03_120001_rebuild_invoice_tables.php');
-        $migration->down();
-
-        $invoiceId = (string) Str::uuid7();
-        $lineId = (string) Str::uuid7();
-        DB::table('invoices')->insert([
-            'id' => $invoiceId, 'job_order_id' => $this->jo->id, 'invoice_number' => '0376/AST.INV/V/2026', 'type' => 'proforma', 'currency' => 'USD', 'status' => 'sent',
-            'total' => 100, 'created_at' => now(), 'updated_at' => now(),
-        ]);
-        DB::table('invoice_lines')->insert(['id' => $lineId, 'invoice_id' => $invoiceId, 'description' => 'Old', 'amount' => 100, 'cost' => 40, 'created_at' => now(), 'updated_at' => now()]);
-        DB::table('invoice_line_attachments')->insert(['id' => (string) Str::uuid7(), 'invoice_line_id' => $lineId, 'file_path' => 'attachments/x.pdf', 'file_name' => 'x.pdf', 'created_at' => now(), 'updated_at' => now()]);
-
-        try {
-            $migration->up();
-            $this->fail('The migration ran without the acknowledgement.');
-        } catch (RuntimeException $e) {
-            $this->assertStringContainsString('INVOICE_REBUILD_ACK', $e->getMessage());
-        }
-
-        $this->assertSame(1, DB::table('invoice_line_attachments')->count());
-        $this->assertTrue(Schema::hasColumn('invoices', 'total'));
-
-        config(['agency.invoice_rebuild_ack' => 'delete-old-invoices']);
-        $migration->up();
-
-        $this->assertSame(0, DB::table('invoices')->count());
-        $this->assertFalse(Schema::hasTable('invoice_line_attachments'));
-        $this->assertSame(376, $this->invoiceCounter(2026));
-
         $constraints = array_column(DB::select(
             "SELECT conname FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid WHERE t.relname IN ('invoices', 'invoice_lines', 'bank_accounts')"
         ), 'conname');
 
-        foreach (['invoices_job_order_id_foreign', 'invoices_revises_invoice_id_foreign', 'invoices_bank_account_id_foreign', 'invoices_issued_by_foreign',
+        foreach ([
+            'invoices_job_order_id_foreign', 'invoices_revises_invoice_id_foreign', 'invoices_bank_account_id_foreign', 'invoices_issued_by_foreign',
             'invoices_invoice_number_revision_unique', 'invoices_revises_invoice_id_unique', 'invoice_lines_job_order_item_id_foreign',
-            'invoice_lines_invoice_id_foreign', 'invoice_lines_category_id_foreign', 'invoice_lines_invoice_id_job_order_item_id_unique'] as $name) {
+            'invoice_lines_invoice_id_foreign', 'invoice_lines_category_id_foreign', 'invoice_lines_invoice_id_job_order_item_id_unique',
+        ] as $name) {
             $this->assertContains($name, $constraints);
         }
 
         $this->assertStringContainsString('WHERE is_default', (string) DB::scalar("SELECT indexdef FROM pg_indexes WHERE indexname = 'bank_accounts_one_default_per_currency'"));
-    }
-
-    public function test_the_old_shape_is_what_b3_left_on_postgres_too(): void
-    {
-        $migration = require database_path('migrations/2026_11_03_120001_rebuild_invoice_tables.php');
-        $migration->down();
-
-        $this->assertStringContainsString('WHERE (deleted_at IS NULL)', (string) DB::scalar("SELECT indexdef FROM pg_indexes WHERE indexname = 'invoices_number_type_unique'"));
-
-        $fk = fn (string $table, string $column) => collect(Schema::getForeignKeys($table))->first(fn (array $f) => $f['columns'] === [$column]);
-        $this->assertSame('set null', $fk('invoice_lines', 'category_id')['on_delete']);
-        $this->assertSame('cascade', $fk('invoice_lines', 'invoice_id')['on_delete']);
-        $this->assertSame('cascade', $fk('invoice_line_attachments', 'invoice_line_id')['on_delete']);
     }
 }

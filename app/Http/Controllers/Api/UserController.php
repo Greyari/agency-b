@@ -22,18 +22,45 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Agency operator accounts (admin only). Users are deactivated, never deleted —
- * domain rows keep their names as created_by/updated_by snapshots.
+ * ============================================================================
+ * Class UserController
+ * ============================================================================
+ * Deskripsi: Controller administrasi akun operator Agency (`users.manage`).
+ *            Akun dinonaktifkan (`is_active = false`), tidak pernah dihapus,
+ *            agar snapshot `created_by`/`updated_by` pada data operasional tetap utuh.
+ *            Setiap password yang diset/dibuat admin bersifat sementara
+ *            (`must_change_password = true`) dan tidak pernah ditulis ke audit log.
  *
- * Every password an administrator sets or generates is temporary: the user must replace it at first sign-in
- * (must_change_password), and nothing here ever puts a password in the audit trail.
+ * ALUR KERJA (USER ADMIN FLOW):
+ * 1. `index()`  : Daftar berhalaman dengan filter & pengurutan via `UserAdmin`.
+ * 2. `export()` : Ekspor daftar pengguna ke CSV (streamed + `CsvSafe`) atau XLSX.
+ * 3. `store()`  : Validasi email unik case-insensitive, buat akun dengan password
+ *                 sementara, kembalikan `generatedPassword` sekali saja bila auto-generated.
+ * 4. `update()` : Proteksi self-demote/deactivate dan last active admin, audit diff,
+ *                 serta pencabutan token langsung saat akun dinonaktifkan atau direset password.
+ * ============================================================================
  */
 class UserController extends Controller
 {
     use ParsesLookupParams, RevokesUserTokens;
 
+    /**
+     * Inisialisasi controller dengan layanan aturan administrasi pengguna.
+     *
+     * @param  UserAdmin  $admin  Layanan query, guard admin terakhir & audit pengguna
+     */
     public function __construct(private readonly UserAdmin $admin) {}
 
+    // ============================================================================
+    // 1. DAFTAR & EKSPOR AKUN PENGGUNA (LIST & EXPORT)
+    // ============================================================================
+
+    /**
+     * Menampilkan daftar operator berhalaman beserta filter dan pengurutan.
+     *
+     * @param  Request  $request  Parameter filter (`search`, `role`, `status`, `sort`, `dir`)
+     * @return JsonResponse Paginator daftar `User`
+     */
     public function index(Request $request): JsonResponse
     {
         $request->validate([
@@ -48,10 +75,15 @@ class UserController extends Controller
     }
 
     /**
-     * GET /users/export?format=csv|xlsx + the same filters as the list. Audited with the filters used and the row count.
+     * Mengekspor daftar pengguna terfilter ke CSV atau XLSX dan mencatatnya ke audit log.
+     * `GET /users/export?format=csv|xlsx`.
+     *
+     * @param  Request  $request  Filter dan format (`csv` | `xlsx`)
+     * @return StreamedResponse|BinaryFileResponse Stream unduhan CSV atau workbook XLSX
      */
     public function export(Request $request): StreamedResponse|BinaryFileResponse
     {
+        // [Tahap 1] Validasi parameter filter dan format ekspor
         $request->validate([
             ...UserAdmin::filterRules(),
             'format' => ['nullable', Rule::in(['csv', 'xlsx'])],
@@ -59,6 +91,7 @@ class UserController extends Controller
             'dir' => ['nullable', 'string', 'max:100'],
         ]);
 
+        // [Tahap 2] Bangun query terfilter, hitung baris, dan catat event ekspor ke audit
         $format = $request->input('format', 'csv');
         $filters = $this->admin->filtersFrom($request);
         $query = $this->admin->query($filters, $request->input('sort'), $request->input('dir'));
@@ -66,6 +99,7 @@ class UserController extends Controller
 
         Audit::record(Audit::EXPORT, 'users.exported', 'Exported the user list', null, ['format' => $format, 'filters' => $filters, 'rows' => $rows], $request->user());
 
+        // [Tahap 3] Kembalikan unduhan XLSX via Maatwebsite Excel atau CSV streaming dengan CsvSafe
         if ($format === 'xlsx') {
             return Excel::download(new UsersExport($query), 'users.xlsx');
         }
@@ -83,8 +117,19 @@ class UserController extends Controller
         }, 'users.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
+    // ============================================================================
+    // 2. PEMBUATAN & PEMBARUAN AKUN (CREATE & UPDATE)
+    // ============================================================================
+
+    /**
+     * Membuat akun operator baru dengan password sementara wajib ganti saat login pertama.
+     *
+     * @param  Request  $request  Payload `{ name, email, role, password? }`
+     * @return JsonResponse Akun baru + `generatedPassword` (sekali saja bila digenerate)
+     */
     public function store(Request $request): JsonResponse
     {
+        // [Tahap 1] Validasi input dan keunikan email case-insensitive
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
@@ -95,6 +140,7 @@ class UserController extends Controller
         $email = mb_strtolower(trim($data['email']));
         $this->assertEmailFree($email);
 
+        // [Tahap 2] Gunakan password input atau generate password sementara aman
         $generate = empty($data['password']);
         $plainPassword = $generate ? TemporaryPassword::make() : $data['password'];
 
@@ -108,6 +154,7 @@ class UserController extends Controller
         // Whoever chose the first password knows it: the person it is for must pick their own.
         $user->forceFill(['must_change_password' => true])->save();
 
+        // [Tahap 3] Catat pembuatan akun ke audit admin dan kembalikan respons 201
         $this->admin->audit($request->user(), 'user.created', $user, 'Created account', ['role' => $user->role]);
 
         return response()->json([
@@ -117,8 +164,16 @@ class UserController extends Controller
         ], 201);
     }
 
+    /**
+     * Memperbarui data, role, status aktif, atau mereset password akun operator.
+     *
+     * @param  Request  $request  Payload pembaruan akun
+     * @param  User  $user  Akun target
+     * @return JsonResponse Akun terbaru atau 422 bila melanggar guard admin
+     */
     public function update(Request $request, User $user): JsonResponse
     {
+        // [Tahap 1] Validasi input dan pastikan email belum dipakai akun lain
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
@@ -130,6 +185,7 @@ class UserController extends Controller
         $email = mb_strtolower(trim($data['email']));
         $this->assertEmailFree($email, $user);
 
+        // [Tahap 2] Cegah admin menurunkan/menonaktifkan dirinya sendiri atau menghabiskan admin aktif terakhir
         // An admin cannot lock themselves out by demoting or deactivating
         // their own account.
         if ($user->is($request->user())
@@ -145,6 +201,7 @@ class UserController extends Controller
             return response()->json(['message' => 'At least one active administrator must remain.'], 422);
         }
 
+        // [Tahap 3] Simpan perubahan akun dan pisahkan diff role vs atribut lainnya untuk audit
         $before = $user->only(['name', 'email', 'role', 'is_active']);
         $deactivating = $user->is_active && ! $isActive;
 
@@ -170,6 +227,7 @@ class UserController extends Controller
             $this->admin->audit($request->user(), 'user.role_changed', $user, 'Changed the role of', ['changes' => $roleChange]);
         }
 
+        // [Tahap 4] Cabut token Passport seketika jika akun dinonaktifkan atau password direset
         // A deactivated operator must lose API access immediately — otherwise
         // their access token stays valid up to 60 min and refreshes for days.
         if ($deactivating) {
@@ -181,7 +239,19 @@ class UserController extends Controller
         return response()->json(['data' => $user->fresh()]);
     }
 
-    /** E-mail addresses are unique regardless of case (PostgreSQL's unique index is case-sensitive). */
+    // ============================================================================
+    // 3. HELPER VALIDASI EMAIL UNIK (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Memastikan alamat email belum digunakan oleh akun lain secara case-insensitive
+     * (karena index unik PostgreSQL bersifat case-sensitive).
+     *
+     * @param  string  $email  Alamat email huruf kecil tertrim
+     * @param  User|null  $except  Akun saat ini (dikecualikan saat update)
+     *
+     * @throws ValidationException Jika email sudah digunakan
+     */
     private function assertEmailFree(string $email, ?User $except = null): void
     {
         $taken = User::whereRaw('LOWER(email) = ?', [$email])

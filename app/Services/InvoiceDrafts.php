@@ -11,34 +11,59 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Writing a draft invoice from a job order's job sheet (spec §5.2).
+ * ============================================================================
+ * Class InvoiceDrafts
+ * ============================================================================
+ * Deskripsi: Layanan pembuatan dan pembaruan draft invoice dari job sheet
+ *            job order (spec §5.2). Mendukung penagihan sebagian nominal,
+ *            persentase, sisa belum tertagih, serta baris diskon negatif.
  *
- * An item line bills a portion of an item: a typed amount, a percentage of its billing amount, or, with neither, everything
- * still unbilled. The portion is stored as the nominal: a percentage leaves no trace but the default description, and a later
- * change of the item's price never edits a draft behind Finance's back. A discount line has no item and a negative amount.
- *
- * Both methods are one transaction and answer a mistake with a ValidationException. Locks per InvoiceBilling: creating takes the
- * job order row (the one a currency change holds), updating takes the invoice row, and both then lock the items they bill.
+ * ALUR KERJA (DRAFT AUTHORING FLOW):
+ * 1. `create()` : Mengunci baris `JobOrder`, menolak status `lost`, memvalidasi &
+ *    menghitung baris via `resolveLines()`, lalu menyimpan draft & barisnya.
+ * 2. `update()` : Mengunci baris `Invoice`, memastikan status masih `draft`, lalu
+ *    memperbarui header dan menyinkronkan baris tanpa menghasilkan noise audit
+ *    pada baris yang tidak berubah (`writeLines()`).
+ * ============================================================================
  */
 final class InvoiceDrafts
 {
+    /**
+     * Inisialisasi layanan draft dengan kalkulator/pengunci penagihan.
+     *
+     * @param  InvoiceBilling  $billing  Layanan pengecekan & penguncian penagihan
+     */
     public function __construct(private readonly InvoiceBilling $billing) {}
 
+    // ============================================================================
+    // 1. PEMBUATAN & PEMBARUAN DRAFT (PUBLIC API)
+    // ============================================================================
+
     /**
-     * @param  array<string, mixed>  $header  snake_case keys that are present: type, invoice_date, notes
-     * @param  list<array<string, mixed>>  $lines  the validated payload
+     * Membuat draft invoice baru dalam satu transaksi atomik.
+     *
+     * @param  JobOrder  $jobOrder  Job order sumber penagihan
+     * @param  array<string, mixed>  $header  Atribut header snake_case (`type`, `invoice_date`, `notes`)
+     * @param  list<array<string, mixed>>  $lines  Payload baris tervalidasi
+     * @param  string|null  $by  Nama pembuat untuk kolom `created_by`
+     * @return Invoice Model draft invoice tersimpan
+     *
+     * @throws ValidationException Jika job order berstatus `lost` atau baris tidak valid
      */
     public function create(JobOrder $jobOrder, array $header, array $lines, ?string $by): Invoice
     {
         return DB::transaction(function () use ($jobOrder, $header, $lines, $by) {
+            // [Tahap 1] Kunci job order dan pastikan bukan status lost
             $locked = JobOrder::whereKey($jobOrder->id)->lockForUpdate()->firstOrFail();
 
             if ($locked->status === 'lost') {
                 $this->fail('jobOrderId', 'A lost job order cannot be invoiced.');
             }
 
+            // [Tahap 2] Kunci item job sheet dan hitung nominal tiap baris
             $rows = $this->resolveLines($locked, null, $lines);
 
+            // [Tahap 3] Simpan header draft dan tulis baris-baris tagihan
             $invoice = new Invoice([...$header, 'job_order_id' => $locked->id, 'status' => 'draft', 'revision' => 0, 'currency' => $locked->currency]);
             $invoice->created_by = $by;
             $invoice->save();
@@ -50,20 +75,30 @@ final class InvoiceDrafts
     }
 
     /**
-     * @param  array<string, mixed>  $header  snake_case keys that are present: type, invoice_date, notes
-     * @param  list<array<string, mixed>>|null  $lines  the validated payload; null when the key was not sent, so the lines stay
+     * Memperbarui header dan/atau baris pada draft invoice yang sudah ada.
+     *
+     * @param  Invoice  $invoice  Draft invoice target
+     * @param  array<string, mixed>  $header  Atribut header snake_case
+     * @param  list<array<string, mixed>>|null  $lines  Payload baris baru, atau null untuk mempertahankan baris lama
+     * @param  string|null  $by  Nama pengubah untuk kolom `updated_by`
+     * @return Invoice Model draft terbaru
+     *
+     * @throws ValidationException Jika invoice bukan draft atau baris tidak valid
      */
     public function update(Invoice $invoice, array $header, ?array $lines, ?string $by): Invoice
     {
         return DB::transaction(function () use ($invoice, $header, $lines, $by) {
+            // [Tahap 1] Kunci invoice dan pastikan status masih draft
             $locked = Invoice::whereKey($invoice->id)->lockForUpdate()->firstOrFail();
 
             if ($locked->status !== 'draft') {
                 $this->fail('invoice', 'Only a draft can be changed.');
             }
 
+            // [Tahap 2] Validasi & hitung baris baru bila dikirimkan
             $rows = $lines === null ? null : $this->resolveLines($locked->jobOrder, $locked, $lines);
 
+            // [Tahap 3] Simpan perubahan header dan sinkronkan baris bila ada
             $locked->fill($header);
             $locked->updated_by = $by;
             $locked->save();
@@ -76,15 +111,22 @@ final class InvoiceDrafts
         });
     }
 
+    // ============================================================================
+    // 2. RESOLUSI & PENYIMPANAN BARIS TAGIHAN (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * Turns the payload into the rows to write, or refuses. The items are locked first and what they have billed is read after,
-     * so this sees what another writer committed while it waited.
+     * Mengubah payload mentah menjadi baris siap simpan setelah mengunci item
+     * job sheet dan memverifikasi sisa belum tertagih (anti over-billing).
      *
-     * @param  list<array<string, mixed>>  $lines
-     * @return list<array<string, mixed>>
+     * @param  JobOrder  $jobOrder  Job order induk
+     * @param  Invoice|null  $invoice  Invoice yang sedang diedit (null saat create)
+     * @param  list<array<string, mixed>>  $lines  Payload baris masukan
+     * @return list<array<string, mixed>> Baris ternormalisasi siap simpan
      */
     private function resolveLines(JobOrder $jobOrder, ?Invoice $invoice, array $lines): array
     {
+        // [Tahap 1] Kumpulkan ID item unik dan tolak duplikasi item dalam satu invoice
         $itemIds = [];
 
         foreach ($lines as $i => $line) {
@@ -101,6 +143,7 @@ final class InvoiceDrafts
             $itemIds[] = $id;
         }
 
+        // [Tahap 2] Kunci baris item dan pastikan setiap item milik job order & siap ditagih
         $items = $this->billing->lockItems($itemIds)->load('serviceItem:id,pricing_type');
 
         foreach ($lines as $i => $line) {
@@ -122,6 +165,7 @@ final class InvoiceDrafts
             }
         }
 
+        // [Tahap 3] Hitung nominal tiap baris (diskon negatif, persentase, nominal manual, atau sisa penuh)
         $billed = $this->billing->billedByItem($itemIds, $invoice?->id);
         $descriptions = $invoice?->lines()->whereNotNull('job_order_item_id')->pluck('description', 'job_order_item_id') ?? collect();
         $rows = [];
@@ -201,9 +245,14 @@ final class InvoiceDrafts
     }
 
     /**
-     * The sent words win; a kept line keeps its own; a new line takes the item's, naming the percentage it bills.
+     * Menentukan deskripsi baris: teks dari klien menang, lalu deskripsi tersimpan,
+     * atau deskripsi item (dengan akhiran persentase bila ditagih per termin persen).
      *
-     * @param  array<string, mixed>  $line
+     * @param  array<string, mixed>  $line  Payload baris
+     * @param  string|null  $existing  Deskripsi baris yang sudah ada sebelumnya
+     * @param  string  $fromItem  Deskripsi item job sheet
+     * @param  bool  $hasPercent  Apakah penagihan menggunakan persentase
+     * @return string Deskripsi final baris
      */
     private function description(array $line, ?string $existing, string $fromItem, bool $hasPercent): string
     {
@@ -227,11 +276,11 @@ final class InvoiceDrafts
     }
 
     /**
-     * Saves the rows over the lines the invoice already has. The payload carries no line id: item lines are matched by item and
-     * discount lines by position, so an unchanged line stays the same row and writes no audit row. The largest real invoice has
-     * 429 lines; replacing them all on every save would flood the trail.
+     * Menyimpan baris secara in-place (dicocokkan menurut `job_order_item_id` atau
+     * urutan baris diskon) agar baris yang tidak berubah tidak membanjiri audit log.
      *
-     * @param  list<array<string, mixed>>  $rows
+     * @param  Invoice  $invoice  Invoice target
+     * @param  list<array<string, mixed>>  $rows  Baris ternormalisasi
      */
     private function writeLines(Invoice $invoice, array $rows): void
     {
@@ -250,6 +299,12 @@ final class InvoiceDrafts
         $existing->whereNotIn('id', $kept)->each->delete();
     }
 
+    /**
+     * Melempar `ValidationException` dengan satu pesan kesalahan untuk field tertentu.
+     *
+     * @param  string  $key  Kunci field validasi
+     * @param  string  $message  Pesan kesalahan validasi
+     */
     private function fail(string $key, string $message): never
     {
         throw ValidationException::withMessages([$key => [$message]]);

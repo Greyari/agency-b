@@ -7,12 +7,32 @@ use Maatwebsite\Excel\Concerns\ToArray;
 use Maatwebsite\Excel\Facades\Excel;
 
 /**
- * Reads an uploaded .csv/.txt/.xlsx/.xls into plain rows of strings, keyed by the line number the person sees
- * in their spreadsheet program (header = 1). Empty lines are dropped but keep the numbering of the rest.
+ * ============================================================================
+ * Class SpreadsheetRows
+ * ============================================================================
+ * Deskripsi: Pembaca unggahan spreadsheet (`.csv`, `.txt`, `.xlsx`, `.xls`)
+ *            menjadi array baris string dengan kunci nomor baris 1-based sesuai
+ *            tampilan program spreadsheet (`header = 1`). Baris kosong dibuang
+ *            sambil mempertahankan nomor baris lainnya untuk pelaporan error impor.
+ *
+ * ALUR KERJA (PARSING FLOW):
+ * 1. `read()`         : Memilih parser workbook (`xlsx`/`xls`) atau CSV/TXT lalu membuang baris kosong.
+ * 2. `fromCsv()`      : Menghapus BOM UTF-8, mendeteksi pemisah (`,` vs `;`), dan mem-parse CSV.
+ * 3. `fromWorkbook()` : Membaca sheet pertama Excel melalui Maatwebsite Excel `ToArray`.
+ * ============================================================================
  */
 final class SpreadsheetRows
 {
-    /** @return array<int, list<string>> */
+    // ============================================================================
+    // 1. PEMBACA SPREADSHEET PUBLIK (PUBLIC READER)
+    // ============================================================================
+
+    /**
+     * Membaca berkas unggahan menjadi baris sel tertrim dengan indeks nomor baris 1-based.
+     *
+     * @param  UploadedFile  $file  Berkas spreadsheet unggahan
+     * @return array<int, list<string>> Peta nomor baris -> daftar nilai sel tertrim
+     */
     public static function read(UploadedFile $file): array
     {
         $extension = strtolower($file->getClientOriginalExtension());
@@ -22,7 +42,16 @@ final class SpreadsheetRows
         return array_filter($rows, fn (array $cells) => array_filter($cells, fn (string $c) => $c !== '') !== []);
     }
 
-    /** @return array<int, list<string>> */
+    // ============================================================================
+    // 2. PARSER CSV & WORKBOOK EXCEL (PRIVATE PARSERS)
+    // ============================================================================
+
+    /**
+     * Mengurai isi berkas CSV/TSV termasuk deteksi pemisah koma vs titik koma (locale ID).
+     *
+     * @param  string  $content  Isi mentah berkas CSV
+     * @return array<int, list<string>> Baris berindeks 1-based
+     */
     private static function fromCsv(string $content): array
     {
         $content = preg_replace('/^\xEF\xBB\xBF/', '', $content) ?? $content;
@@ -52,7 +81,12 @@ final class SpreadsheetRows
         return $rows;
     }
 
-    /** @return array<int, list<string>> */
+    /**
+     * Mengurai sheet pertama berkas `.xlsx`/`.xls` menggunakan Maatwebsite Excel.
+     *
+     * @param  UploadedFile  $file  Berkas Excel unggahan
+     * @return array<int, list<string>> Baris berindeks 1-based
+     */
     private static function fromWorkbook(UploadedFile $file): array
     {
         $import = new class implements ToArray

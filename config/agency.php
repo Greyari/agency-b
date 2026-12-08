@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/agency.php
+ *
+ * @description Konfigurasi khusus domain keagenan kapal (GeoIP offline, batas rate
+ *              limit API, batas ekspor PDF invoice, serta retensi & ekspor audit).
+ * ============================================================================
+ */
+
 return [
 
     /*

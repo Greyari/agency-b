@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/app.php
+ *
+ * @description Konfigurasi inti aplikasi Laravel (nama, build SHA, environment,
+ *              debug flag, URL dasar, dan zona waktu).
+ * ============================================================================
+ */
+
 return [
 
     /*

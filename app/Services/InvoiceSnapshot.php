@@ -8,13 +8,24 @@ use App\Models\Client;
 use App\Models\JobOrder;
 
 /**
- * What an invoice prints about the world outside it, in the one shape it is frozen in at issue (`invoices.issue_snapshot`) and
- * read back from by the PDF. A draft has no snapshot: the PDF builds the same arrays from live data, through these same
- * functions, so a draft and the invoice it becomes cannot disagree about the shape.
+ * ============================================================================
+ * Class InvoiceSnapshot
+ * ============================================================================
+ * Deskripsi: Pembangun struktur snapshot data eksternal (`client`, `job_order`,
+ *            `bank`) yang dibekukan ke `invoices.issue_snapshot` saat penerbitan
+ *            dan digunakan kembali oleh `InvoicePdf` agar tampilan draft dan versi
+ *            terbit selalu konsisten.
+ * ============================================================================
  */
 final class InvoiceSnapshot
 {
-    /** @return array{name: ?string, address: ?string, contact_name: ?string, contact_email: ?string} */
+    /**
+     * Menyusun snapshot data klien tertagih dari relasi `Client` atau fallback `owner_name`.
+     *
+     * @param  JobOrder  $jobOrder  Job order induk
+     * @param  Client|null  $client  Model klien (termasuk soft-deleted)
+     * @return array{name: ?string, address: ?string, contact_name: ?string, contact_email: ?string}
+     */
     public static function client(JobOrder $jobOrder, ?Client $client): array
     {
         return [
@@ -25,7 +36,13 @@ final class InvoiceSnapshot
         ];
     }
 
-    /** @return array{jo_number: ?string, vessel_name: ?string, flag: ?string, grt: ?string, location: ?string, eta: ?string, etd: ?string} */
+    /**
+     * Menyusun snapshot ringkas detail job order dan kapal.
+     *
+     * @param  JobOrder  $jobOrder  Job order induk
+     * @param  AgencyVessel|null  $vessel  Model kapal (termasuk soft-deleted)
+     * @return array{jo_number: ?string, vessel_name: ?string, flag: ?string, grt: ?string, location: ?string, eta: ?string, etd: ?string}
+     */
     public static function jobOrder(JobOrder $jobOrder, ?AgencyVessel $vessel): array
     {
         return [
@@ -39,7 +56,12 @@ final class InvoiceSnapshot
         ];
     }
 
-    /** @return array{currency: string, bank_name: string, account_name: string, account_number: string, swift_code: ?string, branch: ?string} */
+    /**
+     * Menyusun snapshot detail rekening bank pembayaran.
+     *
+     * @param  BankAccount  $bank  Model rekening bank aktif
+     * @return array{currency: string, bank_name: string, account_name: string, account_number: string, swift_code: ?string, branch: ?string}
+     */
     public static function bank(BankAccount $bank): array
     {
         return $bank->only(['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch']);

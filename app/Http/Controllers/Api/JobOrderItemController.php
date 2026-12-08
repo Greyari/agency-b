@@ -30,36 +30,57 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /**
- * The job sheet of a job order: what the agency does or buys for the call, one row per item.
+ * ============================================================================
+ * Class JobOrderItemController
+ * ============================================================================
+ * Deskripsi: Controller lembar kerja (job sheet) job order: setiap item pekerjaan
+ *            atau biaya vendor yang dikerjakan agensi. Harga awal diambil sebagai
+ *            snapshot dari `CatalogPricing::quote()` pada tanggal layanan; kelompok
+ *            field WORK (`jobitems.create`) dan PRICE (`jobitems.price`) dipisahkan
+ *            secara tegas (keputusan D3), sedangkan `cost` dan `fee_pct` disembunyikan
+ *            bagi pemanggil tanpa kapabilitas `costs.view`.
  *
- * An item is priced once, when it is added (CatalogPricing::quote at the service date, in the job order's currency): the
- * price is a snapshot, and neither a later catalog change nor a new service date moves it. How it computes comes from its
- * live catalog item's pricing type; an item without a catalog item behaves like an ad-hoc one (a person types the amount).
- *
- * Two groups of fields, two capabilities (decision D3): the WORK fields need `jobitems.create`, the PRICE fields need
- * `jobitems.price`. A request that carries a key of a group the caller does not hold is refused with 403 and saves nothing;
- * a key is "carried" even when its value is null. Cost and fee are left out of every answer for a caller without `costs.view`.
- *
- * Payload keys are camelCase (as in ServiceItemController) and so are the keys of a 422; responses are snake_case.
- * PUT is partial: an absent key keeps its value, an explicit null clears it where clearing is allowed.
+ * ALUR KERJA (REQUEST FLOW):
+ * 1. `index()`   : Mengembalikan seluruh item job sheet + ringkasan `meta` (`billing_total`,
+ *                  `awaiting_count`, dan `cost_total` khusus `costs.view`).
+ * 2. `store()`   : Cek izin kelompok field (`assertGroups`), kunci job order & shared-lock
+ *                  item katalog, ambil kutipan harga, hitung tagihan via `applyPrices()`.
+ * 3. `update()`  : Cek izin kelompok field, kunci item, terapkan perubahan harga & guard
+ *                  agar `billing_amount` tidak turun di bawah nilai tertagih.
+ * 4. `destroy()` : Tolak hapus jika sudah masuk invoice; hapus lampiran + audit, lalu
+ *                  hapus file fisik setelah commit via `AttachmentStorage::deleteUnlessReferenced()`.
+ * ============================================================================
  */
 class JobOrderItemController extends Controller
 {
     use ChecksCostVisibility;
 
-    /** The work fields: what was done, for whom and when. Need `jobitems.create`. */
+    // ============================================================================
+    // 1. KONSTANTA GRUP FIELD, RELASI & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
+    // ============================================================================
+
+    /** Field kelompok pekerjaan (butuh kapabilitas `jobitems.create`). */
     private const WORK_KEYS = ['description', 'categoryId', 'source', 'serviceDate', 'qty'];
 
-    /** The price fields: what it cost and what it bills. Need `jobitems.price`. */
+    /** Field kelompok harga & biaya (butuh kapabilitas `jobitems.price`). */
     private const PRICE_KEYS = ['unitPrice', 'cost', 'feePct', 'billingAmount', 'priceOverrideReason'];
 
-    /** Dates outside this window are refused: PostgreSQL has no year 0 (22008) and a year 10000 is a typo. */
+    /** Batas tanggal valid untuk PostgreSQL (menghindari error 22008). */
     private const EARLIEST = '1900-01-01';
 
     private const LATEST = '2999-12-31';
 
+    /** Relasi eager-load standar untuk penyajian item job sheet. */
     private const RELATIONS = ['category:id,name', 'serviceItem:id,code,name,pricing_type,unit', 'attachments', 'requestedBy:id,name'];
 
+    /**
+     * Inisialisasi controller job sheet item.
+     *
+     * @param  JobSheetPricing  $pricing  Aritmetika desimal tagihan item
+     * @param  CatalogPricing  $catalog  Resolusi harga katalog per tanggal/klien
+     * @param  PermissionRegistry  $permissions  Evaluator izin grup field D3
+     * @param  InvoiceBilling  $billing  Penghitung nominal sudah tertagih
+     */
     public function __construct(
         private readonly JobSheetPricing $pricing,
         private readonly CatalogPricing $catalog,
@@ -67,7 +88,18 @@ class JobOrderItemController extends Controller
         private readonly InvoiceBilling $billing,
     ) {}
 
-    /** GET job-orders/{jobOrder}/items — the whole sheet (no paging: a job order has a handful of items) and its totals. */
+    // ============================================================================
+    // 2. ENDPOINT DAFTAR & CRUD ITEM JOB SHEET (HTTP HANDLERS)
+    // ============================================================================
+
+    /**
+     * Menampilkan seluruh item job sheet milik job order beserta total ringkasan `meta`.
+     * `GET job-orders/{jobOrder}/items`.
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  JobOrder  $jobOrder  Job order target
+     * @return JsonResponse Respons JSON `{ data, meta }`
+     */
     public function index(Request $request, JobOrder $jobOrder): JsonResponse
     {
         $canSeeCosts = $this->canSeeCosts($request);
@@ -99,14 +131,23 @@ class JobOrderItemController extends Controller
         ]);
     }
 
+    /**
+     * Menambahkan item baru ke job sheet dengan snapshot harga katalog awal.
+     *
+     * @param  Request  $request  Payload camelCase item baru
+     * @param  JobOrder  $jobOrder  Job order induk
+     * @return JsonResponse Respons JSON `{ data: ... }` (201 Created)
+     */
     public function store(Request $request, JobOrder $jobOrder): JsonResponse
     {
+        // [Tahap 1] Periksa otorisasi grup field (WORK vs PRICE) dan validasi masukan
         $input = $request->all();
         $this->assertGroups($request, $input);
 
         $validated = $this->validated($this->candidate($input, ['serviceItemId', ...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: true);
         $user = $request->user();
 
+        // [Tahap 2] Kunci job order & shared-lock item katalog, ambil quote, lalu hitung & simpan
         $item = DB::transaction(function () use ($jobOrder, $validated, $user) {
             // The job order row first: its currency prices this item, and changing the currency or deleting the job order
             // takes the same lock, so neither can slip in between the quote and the insert.
@@ -153,14 +194,20 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * Partial update. The item row is locked first (B6 bills against it, and two edits must not both read the same
-     * state), then validated and recomputed against what it holds now.
+     * Memperbarui item job sheet secara parsial (mengunci item terlebih dahulu agar
+     * perhitungan ulang harga dan batas tertagih aman dari race condition).
+     *
+     * @param  Request  $request  Payload pembaruan camelCase
+     * @param  JobOrderItem  $jobOrderItem  Item job sheet target
+     * @return JsonResponse Respons JSON `{ data: ... }`
      */
     public function update(Request $request, JobOrderItem $jobOrderItem): JsonResponse
     {
+        // [Tahap 1] Periksa otorisasi grup field yang dikirim pada request
         $input = $request->all();
         $this->assertGroups($request, $input);
 
+        // [Tahap 2] Kunci baris item, hitung harga baru, dan jaga batas anti under-billing
         $item = DB::transaction(function () use ($input, $jobOrderItem) {
             $locked = JobOrderItem::whereKey($jobOrderItem->id)->lockForUpdate()->firstOrFail();
             // Never changes once the item exists: the catalog item of an item with a job sheet cannot change type (D2).
@@ -218,11 +265,16 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * The item, its receipts' rows and (after the commit) their files go. A file another record still points at stays.
-     * An item that was ever on an invoice stays: a void version is history and still names it (spec §4.3).
+     * Menghapus item job sheet beserta seluruh lampiran dan berkas fisiknya setelah
+     * memastikan item belum pernah masuk ke invoice mana pun (termasuk `void`).
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  JobOrderItem  $jobOrderItem  Item job sheet target
+     * @return Response 204 No Content
      */
     public function destroy(Request $request, JobOrderItem $jobOrderItem): Response
     {
+        // [Tahap 1] Kunci item, tolak jika terhubung ke invoice, hapus lampiran + catat audit
         $paths = DB::transaction(function () use ($request, $jobOrderItem) {
             $locked = JobOrderItem::whereKey($jobOrderItem->id)->lockForUpdate()->firstOrFail();
 
@@ -244,6 +296,7 @@ class JobOrderItemController extends Controller
             return $paths;
         });
 
+        // [Tahap 2] Hapus berkas fisik dari disk setelah transaksi DB commit
         foreach (array_unique($paths) as $path) {
             AttachmentStorage::deleteUnlessReferenced($path);
         }
@@ -251,13 +304,16 @@ class JobOrderItemController extends Controller
         return response()->noContent();
     }
 
-    /* ── access ────────────────────────────────────────────────────────────── */
+    // ============================================================================
+    // 3. OTORISASI GRUP FIELD & VALIDASI INPUT (ACCESS & INPUT HELPERS)
+    // ============================================================================
 
     /**
-     * D3. A caller who holds neither group has no business here at all; one who holds a group may send its keys, and a key
-     * of the other group is a 403 (naming the group) before anything is read or saved.
+     * Menegakkan keputusan D3: pemanggil wajib memiliki izin grup WORK (`jobitems.create`)
+     * atau PRICE (`jobitems.price`) sesuai kunci yang dikirimkan pada payload.
      *
-     * @param  array<string, mixed>  $input
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  array<string, mixed>  $input  Body request mentah
      */
     private function assertGroups(Request $request, array $input): void
     {
@@ -281,14 +337,12 @@ class JobOrderItemController extends Controller
         }
     }
 
-    /* ── input ─────────────────────────────────────────────────────────────── */
-
     /**
-     * The keys of `$allowed` the request carries, cleaned. Anything else in the body is ignored.
+     * Mengekstrak dan membersihkan hanya kunci yang diizinkan dari body request.
      *
-     * @param  array<string, mixed>  $input
-     * @param  list<string>  $allowed
-     * @return array<string, mixed>
+     * @param  array<string, mixed>  $input  Body request mentah
+     * @param  list<string>  $allowed  Daftar kunci yang diizinkan
+     * @return array<string, mixed> Payload terbersihkan
      */
     private function candidate(array $input, array $allowed): array
     {
@@ -303,7 +357,12 @@ class JobOrderItemController extends Controller
         return $candidate;
     }
 
-    /** Strings are trimmed and '' is null. Anything else is left for validation to refuse. */
+    /**
+     * Mengetrim string dan mengubah string kosong menjadi `null`.
+     *
+     * @param  mixed  $value  Nilai input mentah
+     * @return mixed Nilai terbersihkan
+     */
     private function clean(mixed $value): mixed
     {
         if (! is_string($value)) {
@@ -316,12 +375,12 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * Validates the keys present (all of them on create, where a missing required key fails). Ceilings keep PostgreSQL from
-     * raising 22003 (numeric field overflow); at most two decimals (three for qty) keep the databases agreeing, because
-     * PostgreSQL rounds a further decimal on write and SQLite stores it verbatim.
+     * Memvalidasi kunci payload yang hadir dengan batas skala desimal ketat
+     * agar PostgreSQL dan SQLite sepakat.
      *
-     * @param  array<string, mixed>  $candidate
-     * @return array<string, mixed>
+     * @param  array<string, mixed>  $candidate  Payload terbersihkan
+     * @param  bool  $creating  True pada POST store, false pada PUT update
+     * @return array<string, mixed> Payload tervalidasi
      */
     private function validated(array $candidate, bool $creating): array
     {
@@ -349,10 +408,10 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * The price keys of a validated payload, as decimal strings (the reason as a trimmed string).
+     * Mengambil field harga dari payload tervalidasi sebagai string desimal skala 2.
      *
-     * @param  array<string, mixed>  $validated
-     * @return array<string, ?string>
+     * @param  array<string, mixed>  $validated  Payload tervalidasi
+     * @return array<string, ?string> Peta kunci harga -> string desimal/alasan
      */
     private function priceInput(array $validated): array
     {
@@ -367,13 +426,24 @@ class JobOrderItemController extends Controller
         return $input;
     }
 
-    /** A validated number as an exact decimal string with `$scale` places. Never passes through a float calculation. */
+    /**
+     * Mengonversi nilai angka ke string desimal `BigDecimal` berskala tetap tanpa float.
+     *
+     * @param  mixed  $value  Nilai angka/string
+     * @param  int  $scale  Jumlah angka di belakang koma
+     * @return string|null String desimal atau `null`
+     */
     private function decimal(mixed $value, int $scale): ?string
     {
         return $value === null ? null : (string) BigDecimal::of((string) $value)->toScale($scale);
     }
 
-    /** The catalog item an item is added against, locked against change, or null for a free-form item. */
+    /**
+     * Mengambil item katalog dengan `sharedLock()` dan memastikannya ada serta aktif.
+     *
+     * @param  string|null  $id  UUID item katalog atau null untuk item bebas
+     * @return ServiceItem|null Model item katalog terkunci atau `null`
+     */
     private function lockedCatalogItem(?string $id): ?ServiceItem
     {
         if ($id === null) {
@@ -393,32 +463,37 @@ class JobOrderItemController extends Controller
         return $item;
     }
 
-    /** D2: the pricing behaviour of an item; no catalog item behaves like an ad-hoc one. */
+    /**
+     * Menentukan tipe perilaku penetapan harga item (item tanpa katalog diperlakukan sebagai `AdHoc`).
+     *
+     * @param  ServiceItem|null  $catalogItem  Item katalog terkait
+     * @return ServicePricingType Tipe perhitungan harga item
+     */
     private function behaviour(?ServiceItem $catalogItem): ServicePricingType
     {
         return $catalogItem?->pricing_type ?? ServicePricingType::AdHoc;
     }
 
-    /* ── the rules of changing a price ─────────────────────────────────────── */
+    // ============================================================================
+    // 4. LOGIKA PERUBAHAN & OVERRIDE HARGA (PRICING ENGINE)
+    // ============================================================================
 
     /**
-     * Applies the price keys of a request to the state an item holds (decisions D4 to D9) and returns the state after it.
+     * Menerapkan perubahan field harga ke state item (keputusan D4-D9), termasuk aturan
+     * alasan wajib saat override (`K-22`), transisi `price_source` ke `manual`,
+     * pembatalan override bila dasar (`cost`/`unit_price`) dihapus, serta hitung ulang otomatis.
      *
-     * Overriding is a change a person must explain (K-22): a different unit price (fixed-unit) or fee (cost-plus) than the
-     * catalog gave, or a bill amount different from the computed one, needs `priceOverrideReason`. A changed unit price or
-     * fee turns `price_source` to manual, which also ends the need for a reason on the next change. While `billing_overridden`
-     * the amount was typed and no other change recomputes it, except clearing what it was typed against (the cost of a
-     * cost-plus item, the unit price of a fixed-unit one): that ends the override and the amount waits again.
-     *
-     * @param  array<string, mixed>  $state  qty, unit_price, cost, fee_pct, billing_amount, billing_overridden, price_source, price_override_reason
-     * @param  array<string, ?string>  $input  the price keys the request carries, normalised
-     * @return array<string, mixed>
+     * @param  ServicePricingType  $type  Tipe perhitungan item
+     * @param  array<string, mixed>  $state  State harga item sebelum perubahan
+     * @param  array<string, ?string>  $input  Input harga ternormalisasi dari request
+     * @return array<string, mixed> State harga akhir siap simpan
      */
     private function applyPrices(ServicePricingType $type, array $state, array $input): array
     {
         $needsReason = false;
         $manual = PriceSource::Manual->value;
 
+        // [Tahap 1] Terapkan perubahan unitPrice (untuk fixed_unit / ad_hoc) dan tandai override manual
         if (array_key_exists('unitPrice', $input)) {
             if ($input['unitPrice'] !== null && $type === ServicePricingType::CostPlusPercent) {
                 throw $this->invalid('unitPrice', 'A cost-plus item has a fee percentage, not a unit price.');
@@ -432,6 +507,7 @@ class JobOrderItemController extends Controller
             $state['unit_price'] = $input['unitPrice'];
         }
 
+        // [Tahap 2] Terapkan perubahan feePct (khusus cost_plus_percent) dan tandai override manual
         if (array_key_exists('feePct', $input)) {
             if ($type !== ServicePricingType::CostPlusPercent) {
                 if ($input['feePct'] !== null) {
@@ -452,6 +528,7 @@ class JobOrderItemController extends Controller
             }
         }
 
+        // [Tahap 3] Simpan cost dan evaluasi apakah billingAmount diketik manual atau dihitung ulang
         if (array_key_exists('cost', $input)) {
             $state['cost'] = $input['cost'];
         }
@@ -486,6 +563,7 @@ class JobOrderItemController extends Controller
             }
         }
 
+        // [Tahap 4] Akhiri override bila dasar perhitungan dihapus dan hitung ulang nilai bila non-override
         // D7 in reverse: a typed amount needs the cost (cost-plus) or the unit price (fixed-unit) it was typed against, so it
         // cannot outlive it. Clearing that base ends the override, and the amount goes back to "not known yet" below. The
         // reason on file stays, so the history of why it was overridden is not lost.
@@ -503,6 +581,7 @@ class JobOrderItemController extends Controller
             $state['billing_amount'] = $computed;
         }
 
+        // [Tahap 5] Wajibkan alasan override apabila terjadi perubahan harga katalog/komputasi
         // A blank reason is "no reason": it neither satisfies a required one nor erases the one on file.
         $reason = $input['priceOverrideReason'] ?? null;
 
@@ -518,9 +597,11 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * Whether the value a typed amount depends on is missing: the cost of a cost-plus item, the unit price of a fixed-unit one.
+     * Memeriksa apakah dasar perhitungan tagihan (`cost` atau `unit_price`) kosong.
      *
-     * @param  array<string, mixed>  $state
+     * @param  ServicePricingType  $type  Tipe harga item
+     * @param  array<string, mixed>  $state  State item
+     * @return bool True jika dasar tidak tersedia
      */
     private function lacksBase(ServicePricingType $type, array $state): bool
     {
@@ -532,27 +613,41 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * What the item would bill from the state it has now.
+     * Menghitung nilai tagihan dari state harga item saat ini.
      *
-     * @param  array<string, mixed>  $state
+     * @param  ServicePricingType  $type  Tipe harga item
+     * @param  array<string, mixed>  $state  State item
+     * @return string|null Nominal terhitung atau `null`
      */
     private function computed(ServicePricingType $type, array $state): ?string
     {
         return $this->pricing->computedBilling($type, $state['qty'], $state['unit_price'], $state['cost'], $state['fee_pct']);
     }
 
+    /**
+     * Membentuk `ValidationException` untuk satu kunci field.
+     *
+     * @param  string  $key  Kunci field validasi
+     * @param  string  $message  Pesan kesalahan
+     * @return ValidationException Exception siap lempar
+     */
     private function invalid(string $key, string $message): ValidationException
     {
         return ValidationException::withMessages([$key => [$message]]);
     }
 
-    /* ── output ────────────────────────────────────────────────────────────── */
+    // ============================================================================
+    // 5. PRESENTASI OUTPUT AMAN BIAYA (PRESENTATION)
+    // ============================================================================
 
     /**
-     * The row as the list shows it. Cost and fee are left out (not nulled) for a caller without `costs.view`, and the
-     * relations are narrowed to what the SPA needs: the category, the catalog item, the requester's name and the files' names.
+     * Menyusun representasi JSON item job sheet dengan menyembunyikan `cost` dan `fee_pct`
+     * bagi pemanggil tanpa `costs.view`, serta menyertakan flag `can_download` per lampiran.
      *
-     * @return array<string, mixed>
+     * @param  JobOrderItem  $item  Model item job sheet
+     * @param  bool  $canSeeCosts  Hak lihat biaya
+     * @param  User|null  $user  Pengguna pemanggil
+     * @return array<string, mixed> Payload item untuk SPA
      */
     private function present(JobOrderItem $item, bool $canSeeCosts, ?User $user): array
     {

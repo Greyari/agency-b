@@ -4,13 +4,31 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
+/**
+ * ============================================================================
+ * Migration: CreateJobsTable
+ * ============================================================================
+ * Deskripsi: Membuat infrastruktur antrean pekerjaan latar belakang Laravel
+ * (`jobs`, `job_batches`, dan `failed_jobs`).
+ *
+ * ALUR KERJA (MIGRATION FLOW):
+ * 1. Buat tabel `jobs` untuk antrean pekerjaan tertunda.
+ * 2. Buat tabel `job_batches` untuk pelacakan eksekusi pekerjaan berkelompok.
+ * 3. Buat tabel `failed_jobs` untuk pencatatan pekerjaan yang gagal diproses.
+ * ============================================================================
+ */
 return new class extends Migration
 {
+    // ========================================================================
+    // 1. EKSEKUSI MIGRASI (UP)
+    // ========================================================================
+
     /**
-     * Run the migrations.
+     * Menjalankan migrasi pembuatan tabel antrean dan pekerjaan gagal.
      */
     public function up(): void
     {
+        // [Tahap 1] Tabel antrean pekerjaan
         Schema::create('jobs', function (Blueprint $table) {
             $table->id();
             $table->string('queue')->index();
@@ -21,6 +39,7 @@ return new class extends Migration
             $table->unsignedInteger('created_at');
         });
 
+        // [Tahap 2] Tabel batch pekerjaan
         Schema::create('job_batches', function (Blueprint $table) {
             $table->string('id')->primary();
             $table->string('name');
@@ -34,6 +53,7 @@ return new class extends Migration
             $table->integer('finished_at')->nullable();
         });
 
+        // [Tahap 3] Tabel log pekerjaan gagal beserta indeks komposit
         Schema::create('failed_jobs', function (Blueprint $table) {
             $table->id();
             $table->string('uuid')->unique();
@@ -47,13 +67,17 @@ return new class extends Migration
         });
     }
 
+    // ========================================================================
+    // 2. ROLLBACK MIGRASI (DOWN)
+    // ========================================================================
+
     /**
-     * Reverse the migrations.
+     * Menghapus tabel pekerjaan gagal, batch, dan antrean.
      */
     public function down(): void
     {
-        Schema::dropIfExists('jobs');
-        Schema::dropIfExists('job_batches');
         Schema::dropIfExists('failed_jobs');
+        Schema::dropIfExists('job_batches');
+        Schema::dropIfExists('jobs');
     }
 };

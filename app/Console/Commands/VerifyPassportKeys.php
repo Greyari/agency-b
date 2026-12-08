@@ -6,25 +6,45 @@ use Illuminate\Console\Command;
 use Laravel\Passport\Passport;
 
 /**
- * Boot gate for the Passport signing keys (ported from Safety Training).
+ * ============================================================================
+ * Class VerifyPassportKeys
+ * ============================================================================
+ * Deskripsi: Boot gate (`passport:verify-keys`) untuk memverifikasi pasangan
+ *            kunci penandatangan JWT Laravel Passport (baik dari environment
+ *            `PASSPORT_PRIVATE_KEY` / `PASSPORT_PUBLIC_KEY` maupun berkas
+ *            `storage/oauth-*.key` termasuk izin baca user `www-data`).
  *
- * docker/entrypoint.sh runs this after `config:cache` and before supervisord. The failure it
- * catches is invisible otherwise: /up touches neither Passport nor the database, so a container
- * without a usable signing key passes every health probe while every POST /api/v1/auth/login
- * answers 500. Failing here exits the container under `set -e` instead.
- *
- * Keys arrive as PASSPORT_PRIVATE_KEY / PASSPORT_PUBLIC_KEY (Key Vault references on Azure).
- * Passport falls back to storage/oauth-*.key when those are empty, so both sources are
- * checked, including whether www-data, the user php-fpm runs as, can read the files.
+ * ALUR KERJA (BOOT VERIFICATION FLOW):
+ * 1. Pastikan pasangan key env diset keduanya atau dikosongkan keduanya.
+ * 2. Jika env kosong, periksa eksistensi dan izin baca `www-data` atas file key.
+ * 3. Parse private key & public key menggunakan OpenSSL.
+ * 4. Lakukan uji sign/verify round-trip SHA-256 untuk memastikan keduanya berpasangan.
+ * ============================================================================
  */
 class VerifyPassportKeys extends Command
 {
+    // ============================================================================
+    // 1. KONFIGURASI SIGNATURE (SIGNATURE)
+    // ============================================================================
+
+    /** @var string */
     protected $signature = 'passport:verify-keys';
 
+    /** @var string */
     protected $description = 'Verify that the Passport signing keys resolve and form a matching pair';
 
+    // ============================================================================
+    // 2. EKSEKUSI PERINTAH (COMMAND HANDLER)
+    // ============================================================================
+
+    /**
+     * Memverifikasi keterbacaan, validitas PEM, dan kecocokan pasangan kunci Passport.
+     *
+     * @return int Kode keluar Artisan (`SUCCESS` atau `FAILURE`)
+     */
     public function handle(): int
     {
+        // [Tahap 1] Baca kunci dari config env (konversi literal \n pada setting satu baris)
         // Mirrors PassportServiceProvider::makeCryptKey(): a single-line app setting may carry
         // a literal \n where the PEM has newlines.
         $private = str_replace('\\n', "\n", (string) config('passport.private_key'));
@@ -37,6 +57,7 @@ class VerifyPassportKeys extends Command
             return self::FAILURE;
         }
 
+        // [Tahap 2] Fallback ke berkas storage/oauth-*.key dan cek izin baca www-data
         $source = 'env';
 
         if ($private === '') {
@@ -65,6 +86,7 @@ class VerifyPassportKeys extends Command
             $public = (string) file_get_contents($publicPath);
         }
 
+        // [Tahap 3] Parse kedua kunci menggunakan OpenSSL
         $privateKey = openssl_pkey_get_private($private);
 
         if ($privateKey === false) {
@@ -82,6 +104,7 @@ class VerifyPassportKeys extends Command
             return self::FAILURE;
         }
 
+        // [Tahap 4] Uji sign/verify round-trip untuk membuktikan kedua kunci sepasang
         // Sign/verify round trip: two keys that each parse can still come from different pairs.
         // Tokens would then be signed and rejected on the very next request, which reads as a
         // random storm of 401s.
@@ -108,9 +131,16 @@ class VerifyPassportKeys extends Command
         return self::SUCCESS;
     }
 
+    // ============================================================================
+    // 3. HELPER IZIN BERKAS & FINGERPRINT (PRIVATE HELPERS)
+    // ============================================================================
+
     /**
-     * Whether www-data can read the file. Checked by mode and owner rather than by opening it,
-     * because this command runs as root in the entrypoint and root reads what www-data cannot.
+     * Memeriksa apakah user `www-data` dapat membaca berkas kunci berdasarkan mode dan kepemilikan,
+     * karena perintah ini berjalan sebagai root di entrypoint container.
+     *
+     * @param  string  $path  Path absolut berkas kunci
+     * @return bool True jika dapat dibaca oleh `www-data`
      */
     private function readableByWebUser(string $path): bool
     {
@@ -144,7 +174,10 @@ class VerifyPassportKeys extends Command
     }
 
     /**
-     * A short, non-secret marker of which key pair is live, safe to print in logs.
+     * Menghasilkan penanda singkat non-rahasia (16 char SHA-256) dari public key untuk log boot.
+     *
+     * @param  mixed  $publicKey  Resource/OpenSSLAsymmetricKey public key
+     * @return string Potongan hash fingerprint
      */
     private function fingerprint(mixed $publicKey): string
     {

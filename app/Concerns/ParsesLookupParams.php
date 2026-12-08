@@ -5,13 +5,28 @@ namespace App\Concerns;
 use Illuminate\Http\Request;
 
 /**
- * Query-string parsing shared by the list endpoints that back searchable dropdowns.
+ * ============================================================================
+ * Trait ParsesLookupParams
+ * ============================================================================
+ * Deskripsi: Trait utilitas parsing query-string bersama untuk endpoint daftar
+ *            yang melayani dropdown pencarian dan tabel berhalaman.
+ *
+ * ALUR KERJA (PARAMETER PARSING FLOW):
+ * 1. `perPage()`     : Membaca `perPage` / `per_page` secara aman dengan batas atas.
+ * 2. `idList()`      : Mengurai `ids[]` atau `ids=a,b` untuk resolusi label item terpilih.
+ * 3. `wantsPaging()` : Mendeteksi apakah pemanggil meminta format paginasi.
+ * ============================================================================
  */
 trait ParsesLookupParams
 {
     /**
-     * Page size from `perPage` (the project's name) or `per_page`. Anything that is not a positive
-     * integer falls back to the default instead of reaching paginate() — `?perPage=abc` used to mean 0.
+     * Mengambil ukuran halaman dari `perPage` atau `per_page` dengan validasi integer positif.
+     * Nilai non-positif atau tidak valid dikembalikan ke `$default`.
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @param  int  $default  Ukuran halaman bawaan
+     * @param  int  $max  Batas maksimum baris per halaman
+     * @return int Jumlah item per halaman yang aman
      */
     protected function perPage(Request $request, int $default = 25, int $max = 100): int
     {
@@ -21,10 +36,11 @@ trait ParsesLookupParams
     }
 
     /**
-     * `ids[]=a&ids[]=b` or `ids=a,b` → ['a', 'b'], or null when the parameter is absent. The dropdown uses it to
-     * resolve the label of a value that is not on the page it has loaded (an edited record's saved client).
+     * Mengurai parameter `ids[]=a&ids[]=b` atau `ids=a,b` menjadi daftar ID tertrim,
+     * atau `null` apabila parameter tidak dikirimkan.
      *
-     * @return list<string>|null
+     * @param  Request  $request  Payload HTTP masuk
+     * @return list<string>|null Daftar ID unik atau null jika tidak diminta
      */
     protected function idList(Request $request): ?array
     {
@@ -38,7 +54,12 @@ trait ParsesLookupParams
         return array_values(array_filter(array_map(fn ($v) => trim((string) $v), $parts), fn ($v) => $v !== ''));
     }
 
-    /** True when the caller asked for paging; callers that send neither keep their legacy response shape. */
+    /**
+     * Memeriksa apakah klien meminta respons berhalaman (`perPage`, `per_page`, atau `page`).
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @return bool True jika parameter paginasi disertakan
+     */
     protected function wantsPaging(Request $request): bool
     {
         return $request->has('perPage') || $request->has('per_page') || $request->has('page');

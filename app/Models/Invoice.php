@@ -14,45 +14,73 @@ use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * An invoice built from a job order's job sheet (spec §5.2, §5.3): draft → sent → paid, or sent → void when it is revised.
+ * ============================================================================
+ * Class Invoice
+ * ============================================================================
+ * Deskripsi: Model Eloquent untuk tagihan/invoice yang disusun dari job sheet
+ *            job order (spec §5.2, §5.3): `draft` -> `sent` -> `paid`, atau
+ *            `sent` -> `void` saat direvisi.
  *
- * It has no client and no cached total: the client is the job order's and the total is the sum of the lines. A draft holds no
- * number until it is issued (InvoiceLifecycle). What the client received is frozen in `issue_snapshot`, so a PDF downloaded
- * next year still shows the address and the bank account of the day it went out. Only a draft is ever deleted, for good.
+ * ALUR KERJA & ATURAN DOMAIN (INVOICE LIFECYCLE):
+ * 1. Tidak menyimpan kolom `client_id` atau `total` tercache: klien diambil dari
+ *    `jobOrder` dan total dihitung dari penjumlahan baris (`lines` / `lines_sum`).
+ * 2. Draft belum memiliki `invoice_number` hingga diterbitkan (`InvoiceLifecycle`).
+ * 3. Saat terbit, snapshot perusahaan, klien, dan rekening bank dibekukan pada
+ *    `issue_snapshot` agar PDF di masa depan identik dengan dokumen yang dikirim.
+ * 4. Hanya invoice berstatus `draft` yang boleh dihapus permanen.
+ * ============================================================================
  */
 class Invoice extends BaseModel
 {
     use LogsActivity;
 
+    // ============================================================================
+    // 1. KONSTANTA DOMAIN (CONSTANTS)
+    // ============================================================================
+
+    /** Jenis invoice yang didukung sistem. */
     public const TYPES = ['pre_departure', 'additional'];
 
-    /** Also the currencies of a client, a catalog price and a job order. */
+    /** Mata uang resmi untuk klien, harga katalog, job order, dan invoice. */
     public const CURRENCIES = ['USD', 'SGD', 'IDR'];
 
+    /** Daftar status siklus hidup invoice. */
     public const STATUSES = ['draft', 'sent', 'paid', 'void'];
 
-    /** What counts as billed against a job sheet item (spec §5.2). */
+    /** Status yang dihitung sebagai sudah ditagihkan terhadap item job sheet (spec §5.2). */
     public const BILLED_STATUSES = ['draft', 'sent', 'paid'];
 
-    /** What counts as revenue (spec §5.4). */
+    /** Status yang dihitung sebagai pendapatan/revenue (spec §5.4). */
     public const REVENUE_STATUSES = ['sent', 'paid'];
 
+    /** Peta bulan Romawi untuk format nomor invoice resmi. */
     public const ROMAN_MONTHS = [1 => 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
-    /** The largest real invoice has 429 lines; dompdf at 500 stays well inside the container's memory and the 45 s proxy limit. */
+    /** Batas baris maksimal per invoice (429 baris real terbesar; 500 aman untuk memori DomPDF & timeout proxy 45s). */
     public const MAX_LINES = 500;
 
+    // ============================================================================
+    // 2. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
+    // ============================================================================
+
+    /** @var list<string> */
     protected $fillable = [
         'job_order_id', 'type', 'status', 'invoice_number', 'revision', 'revises_invoice_id', 'currency',
         'invoice_date', 'due_date', 'bank_account_id', 'issued_at', 'issued_by', 'paid_at', 'voided_at', 'void_reason',
         'issue_snapshot', 'notes',
     ];
 
+    /** @var list<string> */
     protected $hidden = ['issue_snapshot', 'lines_sum'];
 
     /** `total` reads the lines or the `lines_sum` alias, `billed_to` the job order: eager-load them before serialising a list. */
     protected $appends = ['display_number', 'total', 'billed_to'];
 
+    /**
+     * Konversi tipe data atribut otomatis.
+     *
+     * @return array<string, string>
+     */
     protected function casts(): array
     {
         return [
@@ -66,6 +94,11 @@ class Invoice extends BaseModel
         ];
     }
 
+    /**
+     * Konfigurasi pencatatan audit Spatie Activitylog untuk invoice.
+     *
+     * @return LogOptions Opsi logging tanpa menyertakan payload besar `issue_snapshot`
+     */
     public function getActivitylogOptions(): LogOptions
     {
         // Never issue_snapshot: a copy of the company, the client and the bank account does not belong in the trail.
@@ -80,46 +113,82 @@ class Invoice extends BaseModel
             ->setDescriptionForEvent(fn (string $event) => "Invoice {$event}");
     }
 
+    // ============================================================================
+    // 3. RELASI ELOQUENT (RELATIONSHIPS)
+    // ============================================================================
+
+    /**
+     * Job order induk tempat invoice ini dibuat.
+     *
+     * @return BelongsTo<JobOrder, $this>
+     */
     public function jobOrder(): BelongsTo
     {
         return $this->belongsTo(JobOrder::class);
     }
 
+    /**
+     * Baris-baris tagihan dan diskon pada invoice ini, urut berdasarkan `sort_order`.
+     *
+     * @return HasMany<InvoiceLine, $this>
+     */
     public function lines(): HasMany
     {
         return $this->hasMany(InvoiceLine::class)->orderBy('sort_order')->orderBy('id');
     }
 
+    /**
+     * Rekening bank tujuan pembayaran yang dipilih untuk invoice ini.
+     *
+     * @return BelongsTo<BankAccount, $this>
+     */
     public function bankAccount(): BelongsTo
     {
         return $this->belongsTo(BankAccount::class);
     }
 
-    /** Named `issuer`: a relation called issuedBy would overwrite the `issued_by` key in the JSON. */
+    /**
+     * Pengguna yang menerbitkan invoice.
+     * Named `issuer`: a relation called issuedBy would overwrite the `issued_by` key in the JSON.
+     *
+     * @return BelongsTo<User, $this>
+     */
     public function issuer(): BelongsTo
     {
         return $this->belongsTo(User::class, 'issued_by');
     }
 
-    /** The version this one replaces. */
+    /**
+     * Invoice versi sebelumnya yang digantikan oleh revisi ini.
+     *
+     * @return BelongsTo<self, $this>
+     */
     public function revises(): BelongsTo
     {
         return $this->belongsTo(self::class, 'revises_invoice_id');
     }
 
-    /** The version that replaces this one. */
+    /**
+     * Invoice revisi baru yang menggantikan invoice ini.
+     *
+     * @return HasOne<self, $this>
+     */
     public function revisedBy(): HasOne
     {
         return $this->hasOne(self::class, 'revises_invoice_id');
     }
 
+    // ============================================================================
+    // 4. QUERY SCOPES (SCOPES)
+    // ============================================================================
+
     /**
-     * The filters of GET invoices and GET invoices/export, already validated (InvoiceController::filterRules). Dates are
-     * compared with whereDate, never as strings: SQLite keeps a time part if one was ever written.
+     * Filter daftar invoice untuk `GET /invoices` dan `GET /invoices/export` (`InvoiceController::filterRules`).
+     * Tanggal dibandingkan dengan `whereDate` agar aman terhadap format waktu di SQLite.
      *
-     * @param  Builder<Invoice>  $query
-     * @param  array<string, mixed>  $filters
-     * @return Builder<Invoice>
+     * @param  Builder<Invoice>  $query  Query builder invoice
+     * @param  array<string, mixed>  $filters  Parameter filter tervalidasi
+     * @return Builder<Invoice> Query builder terfilter
      */
     public function scopeFiltered(Builder $query, array $filters): Builder
     {
@@ -139,7 +208,15 @@ class Invoice extends BaseModel
                     ->orWhereLike('owner_name', "%{$value}%"))));
     }
 
-    /** The number as printed, with -R{revision} from the first revision on. A revision draft already shows it. */
+    // ============================================================================
+    // 5. ACCESSOR & FORMAT PENOMORAN (ACCESSORS & HELPERS)
+    // ============================================================================
+
+    /**
+     * Nomor invoice untuk ditampilkan, lengkap dengan akhiran `-R{revision}` jika hasil revisi.
+     *
+     * @return Attribute<string|null, never>
+     */
     protected function displayNumber(): Attribute
     {
         return Attribute::get(function (): ?string {
@@ -153,7 +230,11 @@ class Invoice extends BaseModel
         });
     }
 
-    /** The sum of the lines as a two-decimal string, from the `lines_sum` alias when the query brought it (NULL for no lines). */
+    /**
+     * Total tagihan terformat dua desimal dari alias `lines_sum` atau penjumlahan relasi `lines`.
+     *
+     * @return Attribute<string, never>
+     */
     protected function total(): Attribute
     {
         return Attribute::get(fn (): string => Money::format(array_key_exists('lines_sum', $this->attributes)
@@ -161,13 +242,24 @@ class Invoice extends BaseModel
             : Money::sum($this->lines->pluck('amount'))));
     }
 
-    /** Who it was printed for once issued; until then the job order's client as it reads now. */
+    /**
+     * Nama pihak tertagih: berasal dari `issue_snapshot` setelah terbit, atau `owner_name` job order saat draft.
+     *
+     * @return Attribute<string|null, never>
+     */
     protected function billedTo(): Attribute
     {
         return Attribute::get(fn (): ?string => $this->issue_snapshot['client']['name'] ?? $this->jobOrder?->owner_name);
     }
 
-    /** The only place the format lives: NNNN/AST.INV/<roman month>/YYYY, four digits that widen past 9999 instead of capping. */
+    /**
+     * Memformat nomor urut invoice resmi: `NNNN/AST.INV/<bulan Romawi>/YYYY`.
+     * Empat digit awal melebar otomatis jika melewati 9999.
+     *
+     * @param  int  $sequence  Nomor urut counter
+     * @param  CarbonInterface  $invoiceDate  Tanggal invoice untuk bulan Romawi dan tahun
+     * @return string Nomor invoice terformat
+     */
     public static function formatNumber(int $sequence, CarbonInterface $invoiceDate): string
     {
         return sprintf('%04d/AST.INV/%s/%d', $sequence, self::ROMAN_MONTHS[(int) $invoiceDate->format('n')], (int) $invoiceDate->format('Y'));

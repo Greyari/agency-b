@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/queue.php
+ *
+ * @description Konfigurasi driver antrean pekerjaan latar belakang (sync, database,
+ *              redis) termasuk untuk job `BuildAuditExport`.
+ * ============================================================================
+ */
+
 return [
 
     /*

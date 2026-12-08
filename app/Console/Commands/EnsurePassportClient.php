@@ -8,25 +8,44 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
 /**
- * Ensures the Passport password-grant client exists with the id and secret the environment
- * already defines (ported from Safety Training).
+ * ============================================================================
+ * Class EnsurePassportClient
+ * ============================================================================
+ * Deskripsi: Perintah Artisan idempoten (`agency:ensure-passport-client`) untuk
+ *            memastikan OAuth2 password-grant client Passport terdaftar dengan ID
+ *            UUID dan secret terhash bcrypt sesuai environment (`PASSPORT_PASSWORD_CLIENT_*`).
  *
- * Why not `passport:client --password`: it invents the id and secret and prints them to stdout.
- * On Azure stdout is the Log stream anyone with portal access can read, and the invented values
- * would still have to be copied into Application Settings by hand, so a first boot could never
- * produce an app that accepts a login. AuthController reads PASSPORT_PASSWORD_CLIENT_ID /
- * _SECRET from config, so the values must be known up front.
- *
- * Idempotent: an existing row is brought in line, other clients are never touched.
+ * ALUR KERJA (BOOT PROVISIONING FLOW):
+ * 1. Validasi `PASSPORT_PASSWORD_CLIENT_ID` (wajib UUID) dan `_SECRET` tidak kosong.
+ * 2. Jika belum ada baris pada `oauth_clients`, sisipkan client baru dengan secret ter-hash.
+ * 3. Jika sudah ada, perbarui atribut dan hash ulang secret hanya bila belum berformat bcrypt
+ *    atau tidak cocok (menghindari penulisan ulang berulang setiap boot).
+ * ============================================================================
  */
 class EnsurePassportClient extends Command
 {
+    // ============================================================================
+    // 1. KONFIGURASI SIGNATURE (SIGNATURE)
+    // ============================================================================
+
+    /** @var string */
     protected $signature = 'agency:ensure-passport-client';
 
+    /** @var string */
     protected $description = 'Create or align the Passport password-grant client from PASSPORT_PASSWORD_CLIENT_ID and _SECRET';
 
+    // ============================================================================
+    // 2. EKSEKUSI PERINTAH (COMMAND HANDLER)
+    // ============================================================================
+
+    /**
+     * Membuat atau menyelaraskan password-grant client Passport di tabel `oauth_clients`.
+     *
+     * @return int Kode keluar Artisan (`SUCCESS` atau `FAILURE`)
+     */
     public function handle(): int
     {
+        // [Tahap 1] Baca dan validasi kredensial client dari konfigurasi environment
         $id = (string) config('services.passport.password_client_id');
         $secret = (string) config('services.passport.password_client_secret');
 
@@ -44,6 +63,7 @@ class EnsurePassportClient extends Command
             return self::FAILURE;
         }
 
+        // [Tahap 2] Susun atribut standar password-grant + refresh_token client
         $now = now();
 
         $attributes = [
@@ -57,6 +77,7 @@ class EnsurePassportClient extends Command
 
         $existing = DB::table('oauth_clients')->where('id', $id)->first();
 
+        // [Tahap 3] Insert baru jika belum ada (secret wajib di-hash karena Passport 13 mengecek via Hash::check)
         if ($existing === null) {
             DB::table('oauth_clients')->insert($attributes + [
                 'id' => $id,
@@ -72,6 +93,7 @@ class EnsurePassportClient extends Command
             return self::SUCCESS;
         }
 
+        // [Tahap 4] Selaraskan client lama; cek Hash::isHashed() terlebih dahulu sebelum Hash::check()
         // Rewrite the secret only when the stored one does not match: bcrypt is salted, so a
         // rewrite on every boot would change the stored value for no reason.
         //

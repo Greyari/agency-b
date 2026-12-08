@@ -1,5 +1,14 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/session.php
+ *
+ * @description Konfigurasi manajemen sesi HTTP standar Laravel dan cookie sesi.
+ * ============================================================================
+ */
+
 use Illuminate\Support\Str;
 
 return [

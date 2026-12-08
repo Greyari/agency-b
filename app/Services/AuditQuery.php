@@ -12,23 +12,40 @@ use Illuminate\Validation\Rule;
 use Spatie\Activitylog\Models\Activity;
 
 /**
- * The audit trail as the admin screens and exports see it. Two scopes, never mixed:
- *   activity – sign-ins, record changes, exports (auth, data, export and the pre-existing 'default' rows)
- *   admin    – administration of users, roles and permissions
- * Read-only by construction: nothing in the API updates or deletes a row; only `audit:archive` removes
- * rows, and only after they have been written to an archive file.
+ * ============================================================================
+ * Class AuditQuery
+ * ============================================================================
+ * Deskripsi: Layanan query dan presenter jejak audit (read-only) untuk layar
+ *            administrasi serta ekspor. Memisahkan dua lingkup secara tegas:
+ *            - `activity`: login, perubahan data, ekspor (`auth`, `data`, `export`, `default`)
+ *            - `admin`   : administrasi pengguna, role, dan izin.
+ *
+ * ALUR KERJA (QUERY & PRESENTATION FLOW):
+ * 1. `filterRules()` / `filtersFrom()` : Validasi & ekstraksi parameter filter API.
+ * 2. `query()`   : Membangun query `Activity` terfilter menurut scope, modul, user, tanggal, dan cari.
+ * 3. `present()` : Menormalkan entri legacy (`PortCall` -> `JobOrder`), mem-parse browser,
+ *                  mengekstrak `changes`, dan menyensor kunci rahasia melalui `Audit::sanitize()`.
+ * ============================================================================
  */
 class AuditQuery
 {
+    // ============================================================================
+    // 1. KONSTANTA & ATURAN FILTER (CONSTANTS & VALIDATION)
+    // ============================================================================
+
+    /** Lingkup log audit yang terpisah. */
     public const SCOPES = ['activity', 'admin'];
 
     /**
-     * Audit rows are never rewritten, so rows written before B3 still carry the class and the wording of the
-     * time: App\Models\PortCall, "Port call updated". They are shown under the name the record has today.
+     * Nama model lama pra-B3 yang masih tersimpan di baris audit historis (ditampilkan sebagai `JobOrder`).
      */
     private const LEGACY_JOB_ORDER = 'App\Models\PortCall';
 
-    /** @return array<string, mixed> */
+    /**
+     * Mengembalikan aturan validasi Laravel untuk parameter filter daftar & ekspor audit.
+     *
+     * @return array<string, mixed> Aturan validasi filter
+     */
     public static function filterRules(): array
     {
         return [
@@ -42,9 +59,15 @@ class AuditQuery
         ];
     }
 
+    // ============================================================================
+    // 2. PENYUSUNAN QUERY & EKSTRAKSI FILTER (QUERY BUILDER)
+    // ============================================================================
+
     /**
-     * @param  array<string, mixed>  $filters
-     * @return Builder<Activity>
+     * Menyusun query builder `Activity` berurutan terbaru berdasarkan filter.
+     *
+     * @param  array<string, mixed>  $filters  Filter tervalidasi
+     * @return Builder<Activity> Query builder Spatie Activity
      */
     public function query(array $filters): Builder
     {
@@ -67,13 +90,27 @@ class AuditQuery
             ->orderByDesc('id');
     }
 
-    /** The filters present in a request, in the shape query() takes. @return array<string, mixed> */
+    /**
+     * Mengekstrak hanya parameter filter yang terisi dari request dalam format `query()`.
+     *
+     * @param  Request  $request  Payload HTTP masuk
+     * @return array<string, mixed> Filter aktif
+     */
     public function filtersFrom(Request $request): array
     {
         return array_filter($request->only(array_keys(self::filterRules())), fn ($v) => filled($v));
     }
 
-    /** @return array<string, mixed> */
+    // ============================================================================
+    // 3. PRESENTASI BARIS & PERUBAHAN FIELD (PRESENTATION)
+    // ============================================================================
+
+    /**
+     * Mengubah model `Activity` menjadi array JSON standar untuk API dan ekspor.
+     *
+     * @param  Activity  $activity  Model Spatie Activity
+     * @return array<string, mixed> Representasi terstruktur entri audit
+     */
     public function present(Activity $activity): array
     {
         $device = UserAgentParser::parse($activity->user_agent);
@@ -101,15 +138,17 @@ class AuditQuery
     }
 
     /**
-     * Before/after pairs from either shape: this app's `properties.changes` ({field: {old,new}}) or spatie's own
-     * `attribute_changes` ({attributes, old}) written by the models' LogsActivity trait.
+     * Mengambil pasangan nilai sebelum/sesudah baik dari `properties.changes` maupun
+     * `attribute_changes` milik trait `LogsActivity`, lalu menyensor field rahasia.
      *
-     * @return list<array{field: string, old: mixed, new: mixed}>
+     * @param  Activity  $activity  Entri log
+     * @return list<array{field: string, old: mixed, new: mixed}> Daftar perubahan field
      */
     public function changes(Activity $activity): array
     {
         $out = [];
 
+        // [Tahap 1] Baca perubahan eksplisit dari properties.changes (termasuk diff matrix izin)
         foreach (($activity->properties['changes'] ?? []) as $field => $pair) {
             if (is_array($pair) && array_key_exists('new', $pair)) {
                 $out[] = ['field' => (string) $field, 'old' => $pair['old'] ?? null, 'new' => $pair['new']];
@@ -119,12 +158,14 @@ class AuditQuery
             }
         }
 
+        // [Tahap 2] Gabungkan perubahan atribut Eloquent dari LogsActivity trait
         $attributes = $activity->attribute_changes['attributes'] ?? [];
         $old = $activity->attribute_changes['old'] ?? [];
         foreach ($attributes as $field => $value) {
             $out[] = ['field' => (string) $field, 'old' => $old[$field] ?? null, 'new' => $value];
         }
 
+        // [Tahap 3] Pastikan nilai kolom sensitif selalu tersensor
         // A field that looks like a secret never shows its values, whichever shape the change came in.
         return array_map(
             fn (array $c) => Audit::isSecretKey($c['field']) ? ['field' => $c['field'], 'old' => '[redacted]', 'new' => '[redacted]'] : $c,

@@ -9,13 +9,50 @@ use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
 /**
- * Agency client/principal — the LOCAL system of record (self-contained by
- * owner decision 2026-07-15).
+ * ============================================================================
+ * Class Client
+ * ============================================================================
+ * Deskripsi: Model Eloquent untuk klien/principal keagenan sebagai sumber data
+ *            lokal (self-contained berdasarkan keputusan owner 2026-07-15).
+ *
+ * FITUR ARSITEKTUR:
+ * 1. `SoftDeletes`  : Menjaga integritas referensi klien pada job order historis.
+ * 2. `LogsActivity` : Mencatat setiap pembuatan, perubahan, dan penghapusan klien.
+ * ============================================================================
  */
 class Client extends BaseModel
 {
     use LogsActivity, SoftDeletes;
 
+    // ============================================================================
+    // 1. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
+    // ============================================================================
+
+    /** @var list<string> */
+    protected $fillable = [
+        'name', 'legal_name', 'billing_address', 'contact_name',
+        'contact_email', 'contact_phone', 'synced_at', 'is_active', 'default_currency', 'payment_terms_days',
+    ];
+
+    /**
+     * Konversi tipe data atribut otomatis.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'is_active' => 'boolean',
+            'synced_at' => 'datetime',
+            'payment_terms_days' => 'integer',
+        ];
+    }
+
+    /**
+     * Konfigurasi pencatatan audit Spatie Activitylog untuk klien.
+     *
+     * @return LogOptions Opsi logging perubahan atribut kotor
+     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -26,20 +63,15 @@ class Client extends BaseModel
             ->setDescriptionForEvent(fn (string $event) => "Client {$event}");
     }
 
-    protected $fillable = [
-        'name', 'legal_name', 'billing_address', 'contact_name',
-        'contact_email', 'contact_phone', 'synced_at', 'is_active', 'default_currency', 'payment_terms_days',
-    ];
+    // ============================================================================
+    // 2. RELASI ELOQUENT (RELATIONSHIPS)
+    // ============================================================================
 
-    protected function casts(): array
-    {
-        return [
-            'is_active' => 'boolean',
-            'synced_at' => 'datetime',
-            'payment_terms_days' => 'integer',
-        ];
-    }
-
+    /**
+     * Daftar job order milik klien ini (melalui foreign key `owner_id`).
+     *
+     * @return HasMany<JobOrder, $this>
+     */
     public function jobOrders(): HasMany
     {
         return $this->hasMany(JobOrder::class, 'owner_id');

@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * ============================================================================
+ *
+ * @file config/database.php
+ *
+ * @description Konfigurasi koneksi database (SQLite untuk pengujian lokal dan
+ *              PostgreSQL/MySQL/MariaDB untuk produksi) serta tabel migrasi/Redis.
+ * ============================================================================
+ */
+
 use Illuminate\Support\Str;
 use Pdo\Mysql;
 

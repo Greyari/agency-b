@@ -3,13 +3,23 @@
 namespace App\Enums;
 
 /**
- * Where an item's price (or, for a cost-plus item, its fee) came from. `client_price` and `general_price` are the two
- * catalog lookups (CatalogPricing); `manual` is typed by a person, whether because the catalog had nothing or because it
- * was overridden with a reason.
+ * ============================================================================
+ * Enum PriceSource
+ * ============================================================================
+ * Deskripsi: Menandai asal harga (atau persentase fee pada cost-plus) sebuah item
+ *            job sheet. `client_price` dan `general_price` berasal dari katalog
+ *            (`CatalogPricing`), sedangkan `manual` diinput/di-override langsung
+ *            oleh operator dengan alasan tercatat.
+ * ============================================================================
  */
 enum PriceSource: string
 {
+    /** Harga khusus klien dari daftar harga katalog. */
     case ClientPrice = 'client_price';
+
+    /** Harga umum (fallback) dari daftar harga katalog. */
     case GeneralPrice = 'general_price';
+
+    /** Harga diisi atau di-override secara manual oleh pengguna. */
     case Manual = 'manual';
 }
