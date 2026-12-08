@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Concerns\ParsesLookupParams;
 use App\Http\Controllers\Controller;
 use App\Models\Invoice;
+use App\Models\InvoiceLine;
 use App\Models\JobOrder;
 use App\Services\InvoiceDrafts;
 use App\Services\InvoiceLifecycle;
@@ -13,6 +14,7 @@ use App\Support\Audit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 /**
@@ -42,10 +44,10 @@ class InvoiceController extends Controller
     // ============================================================================
 
     /** Proyeksi kolom minimal job order untuk daftar & detail invoice. */
-    private const JOB_ORDER = 'jobOrder:id,jo_number,vessel_name,owner_id,owner_name,currency,status';
+    private const JOB_ORDER = 'jobOrder:id,jo_number,vessel_name,secondary_vessel_name,call_type,subject,owner_id,owner_name,currency,status';
 
     /** Daftar relasi eager-load standar detail invoice. */
-    private const WITH = [self::JOB_ORDER, 'lines.category:id,name', 'issuer:id,name'];
+    private const WITH = [self::JOB_ORDER, 'lines.category:id,name', 'issuer:id,name', 'lessProforma:id,invoice_number,revision,type,status'];
 
     /** PostgreSQL menolak byte NUL dan UTF-8 rusak (22021); modifier `u` menegakkannya di validasi. */
     private const CLEAN_TEXT = 'regex:/^[^\x00]*$/u';
@@ -53,16 +55,30 @@ class InvoiceController extends Controller
     /** `date_format` menerima 0000-01-01 yang ditolak PostgreSQL (22008). */
     private const DATE = ['bail', 'nullable', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2999-12-31'];
 
-    /** Aturan validasi bersama untuk payload array `lines`. */
-    private const LINE_RULES = [
-        // `list`: the keys become sort_order, and a named key would be a 22P02.
-        'lines' => ['present', 'array', 'list', 'max:'.Invoice::MAX_LINES],
-        'lines.*' => ['array'],
-        'lines.*.jobOrderItemId' => ['bail', 'nullable', 'uuid'],
-        'lines.*.description' => ['nullable', 'string', 'max:2000', self::CLEAN_TEXT],
-        'lines.*.amount' => ['nullable', 'numeric', 'min:-9999999999999.99', 'max:9999999999999.99', 'decimal:0,2'],
-        'lines.*.percent' => ['nullable', 'numeric', 'gt:0', 'max:100', 'decimal:0,2'],
-    ];
+    /**
+     * Aturan validasi bersama untuk payload array `lines`.
+     *
+     * @return array<string, mixed>
+     */
+    private static function lineRules(): array
+    {
+        return [
+            // `list`: the keys become sort_order, and a named key would be a 22P02.
+            'lines' => ['present', 'array', 'list', 'max:'.Invoice::MAX_LINES],
+            'lines.*' => ['array'],
+            'lines.*.jobOrderItemId' => ['bail', 'nullable', 'uuid'],
+            'lines.*.lineKind' => ['nullable', Rule::in(InvoiceLine::KINDS)],
+            'lines.*.serviceDate' => self::DATE,
+            'lines.*.crewName' => ['nullable', 'string', 'max:120', self::CLEAN_TEXT],
+            'lines.*.formulaText' => ['nullable', 'string', 'max:1000', self::CLEAN_TEXT],
+            'lines.*.discountPct' => ['nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
+            'lines.*.parentLineId' => ['bail', 'nullable', 'uuid'],
+            'lines.*.parentIndex' => ['nullable', 'integer', 'min:0'],
+            'lines.*.description' => ['nullable', 'string', 'max:2000', self::CLEAN_TEXT],
+            'lines.*.amount' => ['nullable', 'numeric', 'min:-9999999999999.99', 'max:9999999999999.99', 'decimal:0,2'],
+            'lines.*.percent' => ['nullable', 'numeric', 'gt:0', 'max:100', 'decimal:0,2'],
+        ];
+    }
 
     /**
      * Inisialisasi controller dengan layanan draft dan siklus hidup invoice.
@@ -132,10 +148,8 @@ class InvoiceController extends Controller
      */
     public function show(Invoice $invoice): JsonResponse
     {
-        $invoice->load(self::WITH);
-
         return response()->json(['data' => [
-            ...$invoice->toArray(),
+            ...$this->serializeInvoice($invoice),
             'bank_account' => $invoice->issue_snapshot['bank'] ?? null,
             'revisions' => $this->revisions($invoice),
         ]]);
@@ -172,27 +186,35 @@ class InvoiceController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        $this->blankToNull($request, ['invoiceDate', 'notes']);
+        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction']);
 
         $data = $request->validate([
             'jobOrderId' => ['bail', 'required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
             'type' => ['required', Rule::in(Invoice::TYPES)],
             'invoiceDate' => self::DATE,
+            'lessProformaId' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:invoices,id'],
+            'advanceDeduction' => ['bail', 'sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'],
             'notes' => ['nullable', 'string', 'max:5000', self::CLEAN_TEXT],
             'currency' => ['prohibited'],
             'invoiceNumber' => ['prohibited'],
             'status' => ['prohibited'],
-            ...self::LINE_RULES,
+            ...self::lineRules(),
         ]);
 
         $invoice = $this->drafts->create(
             JobOrder::findOrFail($data['jobOrderId']),
-            ['type' => $data['type'], 'invoice_date' => $data['invoiceDate'] ?? null, 'notes' => $data['notes'] ?? null],
+            [
+                'type' => $data['type'],
+                'invoice_date' => $data['invoiceDate'] ?? null,
+                'less_proforma_id' => $data['lessProformaId'] ?? null,
+                'advance_deduction' => $data['advanceDeduction'] ?? null,
+                'notes' => $data['notes'] ?? null,
+            ],
             $data['lines'],
             $request->user()?->name,
         );
 
-        return response()->json(['data' => $invoice->load(self::WITH)], 201);
+        return response()->json(['data' => $this->serializeInvoice($invoice)], 201);
     }
 
     /**
@@ -204,25 +226,33 @@ class InvoiceController extends Controller
      */
     public function update(Request $request, Invoice $invoice): JsonResponse
     {
-        $this->blankToNull($request, ['invoiceDate', 'notes']);
+        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction']);
 
         $linesSent = array_key_exists('lines', $request->all());
 
         $data = $request->validate([
             'type' => ['sometimes', 'required', Rule::in(Invoice::TYPES)],
             'invoiceDate' => ['sometimes', ...self::DATE],
+            'lessProformaId' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:invoices,id'],
+            'advanceDeduction' => ['bail', 'sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'],
             'notes' => ['sometimes', 'nullable', 'string', 'max:5000', self::CLEAN_TEXT],
             'jobOrderId' => ['prohibited'],
             'currency' => ['prohibited'],
             'invoiceNumber' => ['prohibited'],
             'status' => ['prohibited'],
             'revision' => ['prohibited'],
-            ...($linesSent ? self::LINE_RULES : []),
+            ...($linesSent ? self::lineRules() : []),
         ]);
 
         $header = [];
 
-        foreach (['type' => 'type', 'invoiceDate' => 'invoice_date', 'notes' => 'notes'] as $key => $column) {
+        foreach ([
+            'type' => 'type',
+            'invoiceDate' => 'invoice_date',
+            'lessProformaId' => 'less_proforma_id',
+            'advanceDeduction' => 'advance_deduction',
+            'notes' => 'notes',
+        ] as $key => $column) {
             if (array_key_exists($key, $data)) {
                 $header[$column] = $data[$key];
             }
@@ -230,7 +260,7 @@ class InvoiceController extends Controller
 
         $updated = $this->drafts->update($invoice, $header, $linesSent ? $data['lines'] : null, $request->user()?->name);
 
-        return response()->json(['data' => $updated->load(self::WITH)]);
+        return response()->json(['data' => $this->serializeInvoice($updated)]);
     }
 
     /**
@@ -257,7 +287,7 @@ class InvoiceController extends Controller
      */
     public function issue(Request $request, Invoice $invoice): JsonResponse
     {
-        return response()->json(['data' => $this->lifecycle->issue($invoice, $request->user())->load(self::WITH)]);
+        return response()->json(['data' => $this->serializeInvoice($this->lifecycle->issue($invoice, $request->user()))]);
     }
 
     /**
@@ -273,7 +303,7 @@ class InvoiceController extends Controller
 
         $data = $request->validate(['paidAt' => self::DATE]);
 
-        return response()->json(['data' => $this->lifecycle->markPaid($invoice, $data['paidAt'] ?? null, $request->user())->load(self::WITH)]);
+        return response()->json(['data' => $this->serializeInvoice($this->lifecycle->markPaid($invoice, $data['paidAt'] ?? null, $request->user()))]);
     }
 
     /**
@@ -292,12 +322,43 @@ class InvoiceController extends Controller
 
         $data = $request->validate(['reason' => ['required', 'string', 'max:500', self::CLEAN_TEXT]]);
 
-        return response()->json(['data' => $this->lifecycle->revise($invoice, $data['reason'], $request->user())->load(self::WITH)], 201);
+        return response()->json(['data' => $this->serializeInvoice($this->lifecycle->revise($invoice, $data['reason'], $request->user()))], 201);
     }
 
     // ============================================================================
     // 5. HELPER RIWAYAT REVISI & NORMALISASI INPUT (PRIVATE HELPERS)
     // ============================================================================
+
+    /**
+     * Memuat relasi detail invoice dan menyisipkan skalar `service_date` (`Y-m-d` atau
+     * `null` untuk baris diskon) per baris tanpa memicu serialisasi `JobOrderItem` / `pricing_status`.
+     *
+     * @param  Invoice  $invoice  Model invoice target
+     * @return array<string, mixed> Payload invoice terstruktur untuk respons JSON
+     */
+    private function serializeInvoice(Invoice $invoice): array
+    {
+        $invoice->load(self::WITH);
+        $data = $invoice->toArray();
+
+        $itemIds = $invoice->lines->pluck('job_order_item_id')->filter()->unique()->values()->all();
+        $dates = $itemIds === []
+            ? []
+            : DB::table('job_order_items')->whereIn('id', $itemIds)->pluck('service_date', 'id')->all();
+
+        foreach ($data['lines'] ?? [] as $index => $line) {
+            if (! empty($line['service_date'])) {
+                $data['lines'][$index]['service_date'] = substr((string) $line['service_date'], 0, 10);
+
+                continue;
+            }
+
+            $raw = $line['job_order_item_id'] !== null ? ($dates[$line['job_order_item_id']] ?? null) : null;
+            $data['lines'][$index]['service_date'] = $raw !== null ? substr((string) $raw, 0, 10) : null;
+        }
+
+        return $data;
+    }
 
     /**
      * Mengambil seluruh versi revisi untuk nomor invoice yang sama secara berurutan.

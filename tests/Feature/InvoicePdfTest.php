@@ -39,9 +39,20 @@ final class InvoicePdfTest extends TestCase
 
         $this->user = $this->actAs('Admin');
         $this->billingSetup();
+        app(AppSettings::class)->put(CompanyProfile::SETTING, [
+            'name' => 'PT. Agency Test',
+            'tagline' => 'Marine Transport, Vessel Charter',
+            'address' => "Jl. Brigjen Katamso\nBatam, Indonesia",
+            'npwp' => '01.234.567.8-901.000',
+            'phone' => '+62 778 000',
+            'fax' => '+62 778 111',
+            'email' => 'finance@example.test',
+            'website' => 'www.awak.co.id',
+        ]);
         $this->client = Client::create([
             'name' => 'Acme', 'legal_name' => 'PT Acme Shipping Indonesia', 'billing_address' => 'Jl. Merdeka 1, Jakarta',
-            'contact_name' => 'Budi Santoso', 'contact_email' => 'budi@acme.test', 'payment_terms_days' => 30,
+            'contact_name' => 'Budi Santoso', 'contact_email' => 'budi@acme.test', 'contact_phone' => '+62 21 555 0100',
+            'payment_terms_days' => 30,
         ]);
         $this->jo = $this->jobOrderFor($this->client);
         $this->jo->update(['location' => 'Batam Anchorage', 'eta' => '2026-11-01', 'etd' => '2026-11-09']);
@@ -129,8 +140,8 @@ final class InvoicePdfTest extends TestCase
 
     public function test_the_page_carries_every_block_of_an_issued_invoice(): void
     {
-        $item = $this->readyItem($this->jo, '1000.00', ['description' => 'Pilotage fee']);
-        $second = $this->readyItem($this->jo, '250.50', ['description' => 'Launch hire']);
+        $item = $this->readyItem($this->jo, '1000.00', ['description' => 'Pilotage fee', 'service_date' => '2026-11-02']);
+        $second = $this->readyItem($this->jo, '250.50', ['description' => 'Launch hire', 'service_date' => '2026-11-04']);
         $sent = $this->sentInvoice($this->jo, [$this->billLine($item), $this->billLine($second), ['description' => 'Goodwill', 'amount' => '-50.50']], [
             'invoiceDate' => '2026-11-05', 'notes' => 'Payment within 30 days',
         ]);
@@ -138,29 +149,31 @@ final class InvoicePdfTest extends TestCase
         $html = $this->html($sent);
 
         foreach ([
-            'PT. Agency Test', 'Batam', '01.234.567.8-901.000', '+62 778 000', 'finance@example.test',
-            'INVOICE', '0001/AST.INV/XI/2026', 'Pre-Departure', '05 Nov 2026', '05 Dec 2026',
-            'PT Acme Shipping Indonesia', 'Jl. Merdeka 1, Jakarta', 'Budi Santoso',
-            '0001/AST.JO/', 'MV CATALOG', 'Panama', '12345', 'Batam Anchorage', '01 Nov 2026', '09 Nov 2026',
-            'Pilotage fee', 'Launch hire', 'Goodwill', '1,000.00', '250.50', '-50.50', 'USD 1,200.00',
-            'Bank USD', 'PT. Agency Test', '111-USD', 'TESTIDJA', 'Payment within 30 days',
-            'DejaVu Sans',
+            'data:image/png;base64,', 'PT. Agency Test', 'Marine Transport, Vessel Charter',
+            'Jl. Brigjen Katamso', '+62 778 000', '+62 778 111', 'finance@example.test', 'www.awak.co.id',
+            'INVOICE', '0001/AST.INV/XI/2026', '05th Nov 2026', 'MV CATALOG',
+            'PT Acme Shipping Indonesia', 'Jl. Merdeka 1, Jakarta', '+62 21 555 0100', 'budi@acme.test', 'Budi Santoso',
+            '02.11.2026', '04.11.2026', 'Pilotage fee', 'Launch hire', 'Goodwill', '1,000.00', '250.50', '-50.50',
+            'GRAND TOTAL', '1,200.00', 'USD : One thousand two hundred dollar only',
+            'Beneficiary', 'Bank USD', 'PT. Agency Test', 'Location', 'Batam', '111-USD',
+            'USD ( United States Dollar )', 'TESTIDJA', 'Payment within 30 days',
+            'Additional Information :', 'Port clearance valid for 24 hours',
+            'Best Regards,', 'PT. Awak Samudera Transportasi', 'DejaVu Sans',
         ] as $expected) {
             $this->assertStringContainsString($expected, $html);
         }
+
+        // NPWP, Due date, and the old 7-row Job metadata box are intentionally excluded from the AST PDF.
+        $this->assertStringNotContainsString('NPWP', $html);
+        $this->assertStringNotContainsString('Due date', $html);
+        $this->assertStringNotContainsString($this->jo->fresh()->jo_number, $html);
+        $this->assertStringNotContainsString('Batam Anchorage', $html);
     }
 
-    public function test_the_job_order_number_is_the_real_one(): void
-    {
-        $sent = $this->sent();
-
-        $this->assertStringContainsString($this->jo->fresh()->jo_number, $this->html($sent));
-    }
-
-    public function test_the_type_and_the_revision_line_read_in_english(): void
+    public function test_the_subject_is_the_vessel_name_and_revision_line_prints(): void
     {
         $sent = $this->sentInvoice($this->jo, [$this->billLine($this->readyItem($this->jo, '10.00'))], ['type' => 'additional', 'invoiceDate' => '2026-11-05']);
-        $this->assertStringContainsString('Additional', $this->html($sent));
+        $this->assertStringContainsString('MV CATALOG', $this->html($sent));
         $this->assertStringNotContainsString('Revision', $this->html($sent));
 
         $revision = $this->postJson("/api/v1/invoices/{$sent->id}/revise", ['reason' => 'Typo'])->assertCreated()->json('data.id');
@@ -191,7 +204,8 @@ final class InvoicePdfTest extends TestCase
         $html = $this->html($sent);
 
         $this->assertStringContainsString('14,000,000.00', $html);
-        $this->assertStringContainsString('IDR 14,000,000.00', $html);
+        $this->assertStringContainsString('IDR ( Indonesia Rupiah )', $html);
+        $this->assertStringContainsString('IDR : Fourteen million rupiah', $html);
         $this->assertStringContainsString('111-IDR', $html);
     }
 
@@ -276,7 +290,7 @@ final class InvoicePdfTest extends TestCase
         $sent = $this->sent();
         $this->assertStringNotContainsString('VOID', $this->html($sent));
         $this->assertStringNotContainsString('DRAFT', $this->html($sent));
-        $this->assertStringNotContainsString('position: fixed', $this->html($sent));
+        $this->assertStringNotContainsString('class="mark"', $this->html($sent));
 
         $this->postJson("/api/v1/invoices/{$sent->id}/mark-paid")->assertOk();
 
@@ -304,10 +318,11 @@ final class InvoicePdfTest extends TestCase
 
         foreach ([$sent, $draft] as $invoice) {
             $html = $this->html($invoice);
+            $withoutStaticFooter = explode('Additional Information :', $html)[0];
 
             $this->assertStringNotContainsString('7654.32', $html);
             $this->assertStringNotContainsString('7,654.32', $html);
-            $this->assertStringNotContainsString('cost', strtolower($html), 'no cost word, not even in a class name');
+            $this->assertStringNotContainsString('cost', strtolower($withoutStaticFooter), 'no cost word outside static AST Additional Information boilerplate');
             $this->assertStringNotContainsString('Hidden Category Name', $html);
             $this->assertStringNotContainsString($item->id, $html);
             $this->assertStringNotContainsString($invoice->lines->first()->id, $html);
@@ -316,32 +331,27 @@ final class InvoicePdfTest extends TestCase
 
     /* ── the lines ─────────────────────────────────────────────────────────── */
 
-    public function test_qty_and_unit_price_print_only_when_they_multiply_to_the_amount(): void
+    public function test_four_column_lines_include_service_date_and_blank_on_discounts(): void
     {
-        $fixed = $this->readyItem($this->jo, '2469.00', ['description' => 'Fixed', 'qty' => '2.000', 'unit_price' => '1234.50']);
-        $term = $this->readyItem($this->jo, '777.00', ['description' => 'Term', 'qty' => '1.000', 'unit_price' => '777.00']);
-        $costPlus = $this->readyItem($this->jo, '1100.00', ['description' => 'Cost plus', 'qty' => '1.000', 'unit_price' => null, 'cost' => '1000.00']);
-        $fraction = $this->readyItem($this->jo, '52.50', ['description' => 'Fraction', 'qty' => '1.500', 'unit_price' => '35.00']);
+        $fixed = $this->readyItem($this->jo, '2469.00', ['description' => 'Fixed', 'qty' => '2.000', 'unit_price' => '1234.50', 'service_date' => '2026-10-15']);
+        $term = $this->readyItem($this->jo, '777.00', ['description' => 'Term', 'qty' => '1.000', 'unit_price' => '777.00', 'service_date' => '2026-10-20']);
 
         $sent = $this->sentInvoice($this->jo, [
             $this->billLine($fixed),
             ['jobOrderItemId' => $term->id, 'percent' => 50],
-            $this->billLine($costPlus),
-            $this->billLine($fraction),
             ['description' => 'Goodwill', 'amount' => '-10.00'],
         ], ['invoiceDate' => '2026-11-05']);
 
         $lines = collect(app(InvoicePdf::class)->data($sent->fresh())['lines'])->keyBy('description');
 
-        $this->assertSame(['no' => 1, 'description' => 'Fixed', 'qty' => '2', 'unit_price' => '1,234.50', 'amount' => '2,469.00'], $lines['Fixed']);
-        $this->assertSame(['no' => 2, 'description' => 'Term (50%)', 'qty' => null, 'unit_price' => null, 'amount' => '388.50'], $lines['Term (50%)'], 'a 50% term: 1 x 777.00 is not 388.50');
-        $this->assertSame(['no' => 3, 'description' => 'Cost plus', 'qty' => null, 'unit_price' => null, 'amount' => '1,100.00'], $lines['Cost plus']);
-        $this->assertSame(['no' => 4, 'description' => 'Fraction', 'qty' => '1.5', 'unit_price' => '35.00', 'amount' => '52.50'], $lines['Fraction']);
-        $this->assertSame(['no' => 5, 'description' => 'Goodwill', 'qty' => null, 'unit_price' => null, 'amount' => '-10.00'], $lines['Goodwill']);
+        $this->assertSame(['no' => 1, 'date' => '15.10.2026', 'description' => 'Fixed', 'amount' => '2,469.00'], $lines['Fixed']);
+        $this->assertSame(['no' => 2, 'date' => '20.10.2026', 'description' => 'Term (50%)', 'amount' => '388.50'], $lines['Term (50%)']);
+        $this->assertSame(['no' => 3, 'date' => '', 'description' => 'Goodwill', 'amount' => '-10.00'], $lines['Goodwill']);
 
         $html = $this->html($sent);
-        $this->assertStringContainsString('1,234.50', $html);
-        $this->assertStringNotContainsString('777.00', $html, 'the unit price of a part-billed line is not printed');
+        $this->assertStringContainsString('15.10.2026', $html);
+        $this->assertStringContainsString('20.10.2026', $html);
+        $this->assertStringNotContainsString('Unit price', $html);
     }
 
     public function test_the_lines_keep_the_order_they_were_entered_in(): void

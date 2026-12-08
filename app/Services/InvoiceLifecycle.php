@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Models\BankAccount;
 use App\Models\Invoice;
-use App\Models\InvoiceLine;
 use App\Models\User;
 use App\Support\Audit;
 use App\Support\Money;
@@ -80,8 +79,16 @@ final class InvoiceLifecycle
                 $this->fail('lines', 'An invoice needs at least one job sheet item.');
             }
 
-            if (! Money::sum($lines->pluck('amount'))->isPositive()) {
+            $subtotal = Money::sum($lines->pluck('amount'));
+
+            if (! $subtotal->isPositive()) {
                 $this->fail('lines', 'The total of an invoice must be more than zero.');
+            }
+
+            if ($locked->type !== 'proforma' && $locked->advance_deduction !== null) {
+                if (! $subtotal->minus(Money::of($locked->advance_deduction))->isPositive()) {
+                    $this->fail('lines', 'The total after advance deduction must be more than zero.');
+                }
             }
 
             $profile = $this->profile->get();
@@ -96,12 +103,26 @@ final class InvoiceLifecycle
                 $this->fail('bank_account', "No default bank account for {$locked->currency}. An administrator adds one under Settings, Billing.");
             }
 
-            // [Tahap 3] Kunci item job sheet dan pastikan tidak terjadi over-billing
+            // [Tahap 3] Kunci item job sheet dan pastikan tidak terjadi over-billing (proforma dikecualikan dari kunci final)
             $items = $this->billing->lockItems($itemLines->pluck('job_order_item_id')->all());
-            // This invoice's own lines are in the sum already, because a draft counts.
-            $this->billing->assertFits($items, [], null, 'lines');
 
-            // [Tahap 4] Sinkronkan qty/unit_price baris, alokasikan nomor (terakhir), dan bekukan snapshot
+            if ($locked->type === 'proforma') {
+                $sumByItem = [];
+                foreach ($itemLines as $line) {
+                    $sumByItem[$line->job_order_item_id] = ($sumByItem[$line->job_order_item_id] ?? BigDecimal::zero())->plus(Money::of($line->amount));
+                }
+
+                foreach ($sumByItem as $itemId => $amount) {
+                    if ($amount->isGreaterThan(Money::of($items[$itemId]->billing_amount ?? 0))) {
+                        $this->fail('lines', 'These items would be billed for more than their billing amount: '.$items[$itemId]->description.'.');
+                    }
+                }
+            } else {
+                // This invoice's own lines are in the sum already, because a draft counts.
+                $this->billing->assertFits($items, [], null, 'lines');
+            }
+
+            // [Tahap 4] Sinkronkan qty/unit_price baris, alokasikan nomor (kecuali proforma), dan bekukan snapshot
             $jobOrder = $locked->jobOrder;
             $client = $jobOrder->client()->withTrashed()->first();
             $vessel = $jobOrder->vessel()->withTrashed()->first();
@@ -111,13 +132,16 @@ final class InvoiceLifecycle
 
             foreach ($itemLines as $line) {
                 $item = $items[$line->job_order_item_id];
-                $line->qty = $item->qty;
-                $line->unit_price = $item->unit_price;
-                $line->save();
+
+                if ($line->line_kind !== 'handling_fee') {
+                    $line->qty = $item->qty;
+                    $line->unit_price = $item->unit_price;
+                    $line->save();
+                }
             }
 
-            // The last call before the save. The year of the counter is the year of the invoice date, back-dated or not.
-            if ($locked->invoice_number === null) {
+            // Proforma never consumes an official AST.INV sequence number.
+            if ($locked->type !== 'proforma' && $locked->invoice_number === null) {
                 $locked->invoice_number = Invoice::formatNumber(
                     $this->numbers->next(DocumentNumbers::INVOICE, (int) $date->format('Y')),
                     $date,
@@ -223,7 +247,7 @@ final class InvoiceLifecycle
 
             // [Tahap 3] Buat draft revisi baru yang menyalin seluruh baris dari versi sebelumnya
             $draft = new Invoice([
-                ...$locked->only(['job_order_id', 'type', 'currency', 'invoice_date', 'notes']),
+                ...$locked->only(['job_order_id', 'type', 'currency', 'invoice_date', 'less_proforma_id', 'advance_deduction', 'notes']),
                 'status' => 'draft',
                 'invoice_number' => $locked->invoice_number,
                 'revision' => $locked->revision + 1,
@@ -232,8 +256,18 @@ final class InvoiceLifecycle
             $draft->created_by = $by->name;
             $draft->save();
 
+            $clonedByOldId = [];
             foreach ($lines as $line) {
-                $draft->lines()->create($line->only(['job_order_item_id', 'description', 'qty', 'unit_price', 'amount', 'category_id', 'sort_order']));
+                $clonedByOldId[$line->id] = $draft->lines()->create($line->only([
+                    'job_order_item_id', 'line_kind', 'service_date', 'crew_name', 'formula_text',
+                    'discount_pct', 'description', 'qty', 'unit_price', 'amount', 'category_id', 'sort_order',
+                ]));
+            }
+
+            foreach ($lines as $line) {
+                if ($line->parent_line_id !== null && isset($clonedByOldId[$line->parent_line_id])) {
+                    $clonedByOldId[$line->id]->update(['parent_line_id' => $clonedByOldId[$line->parent_line_id]->id]);
+                }
             }
 
             Audit::record(Audit::DATA, 'invoice.revised', 'Invoice revised', $locked, [
@@ -273,11 +307,14 @@ final class InvoiceLifecycle
             }
 
             // [Tahap 2] Verifikasi porsi baris invoice induk masih muat sebelum dipulihkan
-            if ($parent !== null) {
+            if ($parent !== null && $parent->type !== 'proforma') {
                 $parentLines = $parent->lines()->whereNotNull('job_order_item_id')->get();
 
                 /** @var array<string, BigDecimal> $amounts */
-                $amounts = $parentLines->mapWithKeys(fn (InvoiceLine $line) => [$line->job_order_item_id => Money::of($line->amount)])->all();
+                $amounts = [];
+                foreach ($parentLines as $line) {
+                    $amounts[$line->job_order_item_id] = ($amounts[$line->job_order_item_id] ?? BigDecimal::zero())->plus(Money::of($line->amount));
+                }
 
                 // The check sees billed without this draft (and without the void parent), plus what the parent would bill again.
                 $this->billing->assertFits($this->billing->lockItems(array_keys($amounts)), $amounts, $draft->id, 'invoice');

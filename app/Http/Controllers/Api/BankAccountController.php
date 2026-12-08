@@ -93,6 +93,7 @@ class BankAccountController extends Controller
             'accountNumber' => ['required', 'string', 'max:64', self::CLEAN_TEXT],
             'swiftCode' => ['nullable', 'string', 'max:34', self::CLEAN_TEXT],
             'branch' => ['nullable', 'string', 'max:255', self::CLEAN_TEXT],
+            'location' => ['nullable', 'string', 'max:120', self::CLEAN_TEXT],
             'isDefault' => ['nullable', 'boolean'],
             'isActive' => ['nullable', 'boolean'],
         ]);
@@ -105,6 +106,7 @@ class BankAccountController extends Controller
             'account_number' => $data['accountNumber'],
             'swift_code' => $data['swiftCode'] ?? null,
             'branch' => $data['branch'] ?? null,
+            'location' => filled($data['location'] ?? null) ? trim((string) $data['location']) : 'Indonesia',
             'is_default' => (bool) ($data['isDefault'] ?? false),
             'is_active' => (bool) ($data['isActive'] ?? true),
         ]);
@@ -135,6 +137,7 @@ class BankAccountController extends Controller
             'accountNumber' => [...($sent('accountNumber') ? ['required'] : ['sometimes']), 'string', 'max:64', self::CLEAN_TEXT],
             'swiftCode' => ['sometimes', 'nullable', 'string', 'max:34', self::CLEAN_TEXT],
             'branch' => ['sometimes', 'nullable', 'string', 'max:255', self::CLEAN_TEXT],
+            'location' => ['sometimes', 'nullable', 'string', 'max:120', self::CLEAN_TEXT],
             'isDefault' => [...($sent('isDefault') ? ['required'] : ['sometimes']), 'boolean'],
             'isActive' => [...($sent('isActive') ? ['required'] : ['sometimes']), 'boolean'],
         ]);
@@ -142,12 +145,17 @@ class BankAccountController extends Controller
         // [Tahap 2] Terapkan perubahan ke atribut model dan validasi konsistensi default-aktif
         $columns = [
             'bankName' => 'bank_name', 'accountName' => 'account_name', 'accountNumber' => 'account_number',
-            'swiftCode' => 'swift_code', 'branch' => 'branch', 'isDefault' => 'is_default', 'isActive' => 'is_active',
+            'swiftCode' => 'swift_code', 'branch' => 'branch', 'location' => 'location',
+            'isDefault' => 'is_default', 'isActive' => 'is_active',
         ];
 
         foreach ($columns as $key => $column) {
             if (array_key_exists($key, $data)) {
-                $bankAccount->{$column} = in_array($column, ['is_default', 'is_active'], true) ? (bool) $data[$key] : $data[$key];
+                $bankAccount->{$column} = match (true) {
+                    in_array($column, ['is_default', 'is_active'], true) => (bool) $data[$key],
+                    $column === 'location' => filled($data[$key]) ? trim((string) $data[$key]) : 'Indonesia',
+                    default => $data[$key],
+                };
             }
         }
 

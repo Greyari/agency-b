@@ -39,9 +39,12 @@ return new class extends Migration
             $table->string('contact_name')->nullable();
             $table->string('contact_email')->nullable();
             $table->string('contact_phone', 50)->nullable();
+            $table->string('fax', 64)->nullable();
+            $table->string('website', 255)->nullable();
             $table->timestamp('synced_at')->nullable();
             $table->boolean('is_active')->default(true);
             $table->string('default_currency', 3)->default('USD');
+            $table->decimal('default_discount_pct', 5, 2)->nullable();
             $table->unsignedSmallInteger('payment_terms_days')->nullable();
             $table->string('created_by')->nullable();
             $table->string('updated_by')->nullable();
@@ -61,6 +64,10 @@ return new class extends Migration
             $table->string('name');
             $table->string('flag')->nullable();
             $table->string('grt')->nullable();
+            $table->decimal('grt_numeric', 12, 2)->nullable();
+            $table->decimal('loa_meters', 6, 2)->nullable();
+            $table->string('trade_type', 20)->default('foreign');
+            $table->string('ex_vessel_name', 255)->nullable();
             $table->boolean('is_active')->default(true);
             $table->string('created_by')->nullable();
             $table->string('updated_by')->nullable();

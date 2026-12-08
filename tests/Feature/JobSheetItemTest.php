@@ -387,7 +387,7 @@ final class JobSheetItemTest extends TestCase
         $data = $this->getJson("/api/v1/job-orders/{$jobOrder->id}/items")->assertOk()->json('data.0');
 
         $this->assertSame(['id', 'name'], array_keys($data['category']));
-        $this->assertSame(['id', 'code', 'name', 'pricing_type', 'unit'], array_keys($data['service_item']));
+        $this->assertSame(['id', 'code', 'name', 'pricing_type', 'unit', 'formula_config'], array_keys($data['service_item']));
         $this->assertSame('per night', $data['service_item']['unit']);
         $this->assertSame($this->user->name, $data['requested_by_name']);
         $this->assertSame(['id', 'file_name', 'size', 'created_at', 'can_download'], array_keys($data['attachments'][0]));

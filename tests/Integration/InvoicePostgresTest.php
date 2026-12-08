@@ -249,7 +249,7 @@ final class InvoicePostgresTest extends PostgresTestCase
         foreach ([
             'invoices_job_order_id_foreign', 'invoices_revises_invoice_id_foreign', 'invoices_bank_account_id_foreign', 'invoices_issued_by_foreign',
             'invoices_invoice_number_revision_unique', 'invoices_revises_invoice_id_unique', 'invoice_lines_job_order_item_id_foreign',
-            'invoice_lines_invoice_id_foreign', 'invoice_lines_category_id_foreign', 'invoice_lines_invoice_id_job_order_item_id_unique',
+            'invoice_lines_invoice_id_foreign', 'invoice_lines_category_id_foreign', 'invoice_lines_invoice_id_job_order_item_id_line_kind_unique',
         ] as $name) {
             $this->assertContains($name, $constraints);
         }

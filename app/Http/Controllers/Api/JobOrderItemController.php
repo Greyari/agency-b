@@ -7,6 +7,7 @@ use App\Enums\JobOrderItemSource;
 use App\Enums\PriceSource;
 use App\Enums\ServicePricingType;
 use App\Http\Controllers\Controller;
+use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\JobOrder;
 use App\Models\JobOrderItem;
@@ -60,10 +61,13 @@ class JobOrderItemController extends Controller
     // ============================================================================
 
     /** Field kelompok pekerjaan (butuh kapabilitas `jobitems.create`). */
-    private const WORK_KEYS = ['description', 'categoryId', 'source', 'serviceDate', 'qty'];
+    private const WORK_KEYS = ['description', 'categoryId', 'source', 'serviceDate', 'qty', 'crewName', 'dockDaysExcluded'];
 
     /** Field kelompok harga & biaya (butuh kapabilitas `jobitems.price`). */
-    private const PRICE_KEYS = ['unitPrice', 'cost', 'feePct', 'billingAmount', 'priceOverrideReason'];
+    private const PRICE_KEYS = [
+        'unitPrice', 'cost', 'costCurrency', 'costOriginal', 'exchangeRate',
+        'feePct', 'discountPct', 'handlingFeeMode', 'billingAmount', 'priceOverrideReason',
+    ];
 
     /** Batas tanggal valid untuk PostgreSQL (menghindari error 22008). */
     private const EARLIEST = '1900-01-01';
@@ -71,7 +75,7 @@ class JobOrderItemController extends Controller
     private const LATEST = '2999-12-31';
 
     /** Relasi eager-load standar untuk penyajian item job sheet. */
-    private const RELATIONS = ['category:id,name', 'serviceItem:id,code,name,pricing_type,unit', 'attachments', 'requestedBy:id,name'];
+    private const RELATIONS = ['category:id,name', 'serviceItem:id,code,name,pricing_type,unit,formula_config', 'attachments', 'requestedBy:id,name'];
 
     /**
      * Inisialisasi controller job sheet item.
@@ -144,14 +148,14 @@ class JobOrderItemController extends Controller
         $input = $request->all();
         $this->assertGroups($request, $input);
 
-        $validated = $this->validated($this->candidate($input, ['serviceItemId', ...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: true);
+        $validated = $this->validated($this->candidate($input, ['serviceItemId', 'formulaParams', ...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: true);
         $user = $request->user();
 
         // [Tahap 2] Kunci job order & shared-lock item katalog, ambil quote, lalu hitung & simpan
         $item = DB::transaction(function () use ($jobOrder, $validated, $user) {
             // The job order row first: its currency prices this item, and changing the currency or deleting the job order
             // takes the same lock, so neither can slip in between the quote and the insert.
-            $order = JobOrder::whereKey($jobOrder->id)->lockForUpdate()->firstOrFail();
+            $order = JobOrder::with(['vessel', 'secondaryVessel'])->whereKey($jobOrder->id)->lockForUpdate()->firstOrFail();
 
             // Shared, not exclusive: items of the same catalog item are added side by side, but the item cannot be changed or
             // deleted (which takes the exclusive lock) while one is being added against it.
@@ -161,18 +165,29 @@ class JobOrderItemController extends Controller
             $quote = $catalogItem === null
                 ? ['source' => PriceSource::Manual->value, 'unit_price' => null, 'fee_pct' => null]
                 : $this->catalog->quote($catalogItem, $order->owner_id, $order->currency, $validated['serviceDate']);
+            $defaultDiscount = $catalogItem === null
+                ? null
+                : $this->catalog->discountPct($catalogItem, $order->owner_id, $order->currency, $validated['serviceDate']);
 
             $state = [
                 'qty' => $this->decimal($validated['qty'] ?? 1, 3),
                 'unit_price' => $quote['unit_price'],
                 'cost' => null,
+                'cost_currency' => null,
+                'cost_original' => null,
+                'exchange_rate' => null,
                 'fee_pct' => $quote['fee_pct'],
+                'discount_pct' => $defaultDiscount,
+                'handling_fee_mode' => 'inline',
+                'dock_days_excluded' => (int) ($validated['dockDaysExcluded'] ?? 0),
+                'formula_params' => $validated['formulaParams'] ?? null,
+                'formula_text' => null,
                 'billing_amount' => null,
                 'billing_overridden' => false,
                 'price_source' => $quote['source'],
                 'price_override_reason' => null,
             ];
-            $state = $this->applyPrices($type, $state, $this->priceInput($validated));
+            $state = $this->applyPrices($type, $state, $this->priceInput($validated), $order, $catalogItem);
 
             $item = new JobOrderItem([
                 ...$state,
@@ -182,6 +197,7 @@ class JobOrderItemController extends Controller
                 'description' => $validated['description'] ?? $catalogItem->name,
                 'source' => $validated['source'],
                 'service_date' => $validated['serviceDate'],
+                'crew_name' => $validated['crewName'] ?? null,
                 'requested_by' => $user?->id,
                 'created_by' => $user?->id,
             ]);
@@ -217,19 +233,28 @@ class JobOrderItemController extends Controller
                 throw $this->invalid('serviceItemId', 'The catalog item of a job sheet item cannot change; delete the item and add it again.');
             }
 
-            $validated = $this->validated($this->candidate($input, [...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: false);
+            $order = JobOrder::with(['vessel', 'secondaryVessel'])->whereKey($locked->job_order_id)->firstOrFail();
+            $validated = $this->validated($this->candidate($input, ['formulaParams', ...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: false);
 
             $state = [
                 'qty' => array_key_exists('qty', $validated) ? $this->decimal($validated['qty'], 3) : $locked->qty,
                 'unit_price' => $locked->unit_price,
                 'cost' => $locked->cost,
+                'cost_currency' => $locked->cost_currency,
+                'cost_original' => $locked->cost_original,
+                'exchange_rate' => $locked->exchange_rate,
                 'fee_pct' => $locked->fee_pct,
+                'discount_pct' => $locked->discount_pct,
+                'handling_fee_mode' => $locked->handling_fee_mode ?? 'inline',
+                'dock_days_excluded' => array_key_exists('dockDaysExcluded', $validated) ? (int) ($validated['dockDaysExcluded'] ?? 0) : (int) $locked->dock_days_excluded,
+                'formula_params' => array_key_exists('formulaParams', $validated) ? $validated['formulaParams'] : $locked->formula_params,
+                'formula_text' => $locked->formula_text,
                 'billing_amount' => $locked->billing_amount,
                 'billing_overridden' => (bool) $locked->billing_overridden,
                 'price_source' => $locked->price_source->value,
                 'price_override_reason' => $locked->price_override_reason,
             ];
-            $state = $this->applyPrices($this->behaviour($catalogItem), $state, $this->priceInput($validated));
+            $state = $this->applyPrices($this->behaviour($catalogItem), $state, $this->priceInput($validated), $order, $catalogItem);
 
             $locked->fill([
                 ...$state,
@@ -240,6 +265,10 @@ class JobOrderItemController extends Controller
                     'service_date' => $validated['serviceDate'] ?? null,
                 ], fn ($value) => $value !== null),
             ]);
+
+            if (array_key_exists('crewName', $validated)) {
+                $locked->crew_name = $validated['crewName'];
+            }
 
             // Billed against the amount the row would now hold, typed or recomputed: whichever field lowered it, the amount is what
             // cannot sink below the bill (spec §5.2). Raising it is free: the difference is unbilled and the lines do not move.
@@ -397,9 +426,17 @@ class JobOrderItemController extends Controller
             'source' => ['required', Rule::enum(JobOrderItemSource::class)],
             'serviceDate' => ['bail', 'required', 'date_format:Y-m-d', 'after_or_equal:'.self::EARLIEST, 'before_or_equal:'.self::LATEST],
             'qty' => ['bail', $creating ? 'nullable' : 'required', 'numeric', 'min:0.001', 'max:999999999.999', 'decimal:0,3'],
+            'crewName' => ['nullable', 'string', 'max:120'],
+            'dockDaysExcluded' => ['nullable', 'integer', 'min:0', 'max:3650'],
+            'formulaParams' => ['nullable', 'array'],
             'unitPrice' => $money,
             'cost' => $money,
+            'costCurrency' => ['nullable', Rule::in(Invoice::CURRENCIES)],
+            'costOriginal' => $money,
+            'exchangeRate' => ['bail', 'nullable', 'numeric', 'gt:0', 'max:999999999.999999', 'decimal:0,6'],
             'feePct' => ['bail', 'nullable', 'numeric', 'min:0', 'max:999.99', 'decimal:0,2'],
+            'discountPct' => ['bail', 'nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
+            'handlingFeeMode' => ['nullable', Rule::in(JobOrderItem::HANDLING_FEE_MODES)],
             'billingAmount' => $money,
             'priceOverrideReason' => ['nullable', 'string', 'max:500'],
         ];
@@ -408,19 +445,25 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * Mengambil field harga dari payload tervalidasi sebagai string desimal skala 2.
+     * Mengambil field harga & FX dari payload tervalidasi sebagai string desimal berskala tetap.
      *
      * @param  array<string, mixed>  $validated  Payload tervalidasi
-     * @return array<string, ?string> Peta kunci harga -> string desimal/alasan
+     * @return array<string, ?string> Peta kunci harga -> string desimal/alasan/mode
      */
     private function priceInput(array $validated): array
     {
         $input = [];
 
         foreach (self::PRICE_KEYS as $key) {
-            if (array_key_exists($key, $validated)) {
-                $input[$key] = $key === 'priceOverrideReason' ? $validated[$key] : $this->decimal($validated[$key], 2);
+            if (! array_key_exists($key, $validated)) {
+                continue;
             }
+
+            $input[$key] = match ($key) {
+                'priceOverrideReason', 'costCurrency', 'handlingFeeMode' => $validated[$key],
+                'exchangeRate' => $this->decimal($validated[$key], 6),
+                default => $this->decimal($validated[$key], 2),
+            };
         }
 
         return $input;
@@ -488,12 +531,12 @@ class JobOrderItemController extends Controller
      * @param  array<string, ?string>  $input  Input harga ternormalisasi dari request
      * @return array<string, mixed> State harga akhir siap simpan
      */
-    private function applyPrices(ServicePricingType $type, array $state, array $input): array
+    private function applyPrices(ServicePricingType $type, array $state, array $input, JobOrder $order, ?ServiceItem $catalogItem): array
     {
         $needsReason = false;
         $manual = PriceSource::Manual->value;
 
-        // [Tahap 1] Terapkan perubahan unitPrice (untuk fixed_unit / ad_hoc) dan tandai override manual
+        // [Tahap 1] Terapkan perubahan unitPrice (untuk fixed_unit / ad_hoc / formula) dan tandai override manual
         if (array_key_exists('unitPrice', $input)) {
             if ($input['unitPrice'] !== null && $type === ServicePricingType::CostPlusPercent) {
                 throw $this->invalid('unitPrice', 'A cost-plus item has a fee percentage, not a unit price.');
@@ -507,7 +550,7 @@ class JobOrderItemController extends Controller
             $state['unit_price'] = $input['unitPrice'];
         }
 
-        // [Tahap 2] Terapkan perubahan feePct (khusus cost_plus_percent) dan tandai override manual
+        // [Tahap 2] Terapkan perubahan feePct, discountPct, dan handlingFeeMode
         if (array_key_exists('feePct', $input)) {
             if ($type !== ServicePricingType::CostPlusPercent) {
                 if ($input['feePct'] !== null) {
@@ -528,12 +571,50 @@ class JobOrderItemController extends Controller
             }
         }
 
-        // [Tahap 3] Simpan cost dan evaluasi apakah billingAmount diketik manual atau dihitung ulang
-        if (array_key_exists('cost', $input)) {
-            $state['cost'] = $input['cost'];
+        if (array_key_exists('discountPct', $input)) {
+            $state['discount_pct'] = $input['discountPct'];
         }
 
-        $computable = $type !== ServicePricingType::AdHoc;
+        if (array_key_exists('handlingFeeMode', $input)) {
+            $state['handling_fee_mode'] = $input['handlingFeeMode'] ?? 'inline';
+        }
+
+        // [Tahap 3] Simpan cost (atau konversi FX costOriginal / exchangeRate -> cost)
+        if (array_key_exists('costCurrency', $input)) {
+            $state['cost_currency'] = $input['costCurrency'];
+        }
+
+        if (array_key_exists('costOriginal', $input)) {
+            $state['cost_original'] = $input['costOriginal'];
+        }
+
+        if (array_key_exists('exchangeRate', $input)) {
+            $state['exchange_rate'] = $input['exchangeRate'];
+        }
+
+        $fxUpdated = array_key_exists('costCurrency', $input) || array_key_exists('costOriginal', $input) || array_key_exists('exchangeRate', $input);
+
+        if (array_key_exists('cost', $input)) {
+            $state['cost'] = $input['cost'];
+        } elseif ($fxUpdated && array_key_exists('costOriginal', $input) && $input['costOriginal'] === null) {
+            $state['cost'] = null;
+        } elseif ($fxUpdated && $state['cost_original'] !== null) {
+            $convertedCost = $this->pricing->convertCost(
+                $state['cost_original'],
+                $state['cost_currency'] ?? $order->currency,
+                $order->currency,
+                $state['exchange_rate'],
+            );
+
+            if ($this->pricing->exceedsCeiling($convertedCost)) {
+                throw $this->invalid('costOriginal', 'Converted cost exceeds '.JobSheetPricing::MAX_AMOUNT.'.');
+            }
+
+            $state['cost'] = $convertedCost;
+        }
+
+        $computable = $type->isComputable();
+        $context = $this->pricingContext($order, $catalogItem, $state);
 
         if (array_key_exists('billingAmount', $input)) {
             $typed = $input['billingAmount'];
@@ -552,7 +633,9 @@ class JobOrderItemController extends Controller
                     throw $this->invalid('billingAmount', 'Enter the cost first.');
                 }
 
-                if ($this->pricing->sameNumber($typed, $this->computed($type, $state))) {
+                $computedValue = $this->pricing->compute($type, $context)['billing_amount'];
+
+                if ($this->pricing->sameNumber($typed, $computedValue)) {
                     $state['billing_overridden'] = false; // the computed amount typed again is no override
                 } else {
                     // Sending the amount that is already the typed one again is not a new override.
@@ -563,22 +646,24 @@ class JobOrderItemController extends Controller
             }
         }
 
-        // [Tahap 4] Akhiri override bila dasar perhitungan dihapus dan hitung ulang nilai bila non-override
-        // D7 in reverse: a typed amount needs the cost (cost-plus) or the unit price (fixed-unit) it was typed against, so it
-        // cannot outlive it. Clearing that base ends the override, and the amount goes back to "not known yet" below. The
-        // reason on file stays, so the history of why it was overridden is not lost.
-        if ($computable && $state['billing_overridden'] && $this->lacksBase($type, $state)) {
+        // [Tahap 4] Akhiri override bila dasar perhitungan dihapus dan hitung ulang nilai + formula_text
+        $calc = $computable ? $this->pricing->compute($type, $context) : ['billing_amount' => null, 'formula_text' => null];
+
+        if ($computable && $state['billing_overridden'] && $this->lacksBase($type, $state, $calc['billing_amount'])) {
             $state['billing_overridden'] = false;
         }
 
         if ($computable && ! $state['billing_overridden']) {
-            $computed = $this->computed($type, $state);
-
-            if ($this->pricing->exceedsCeiling($computed)) {
+            if ($this->pricing->exceedsCeiling($calc['billing_amount'])) {
                 throw $this->invalid('billingAmount', 'The amount to bill would be larger than '.JobSheetPricing::MAX_AMOUNT.'; check the quantity, unit price or cost.');
             }
 
-            $state['billing_amount'] = $computed;
+            $state['billing_amount'] = $calc['billing_amount'];
+            $state['formula_text'] = $calc['formula_text'];
+        } elseif ($type->isFormula() && $calc['formula_text'] !== null) {
+            $state['formula_text'] = $calc['formula_text'];
+        } elseif ($type === ServicePricingType::CostPlusPercent && $calc['formula_text'] !== null) {
+            $state['formula_text'] = $calc['formula_text'];
         }
 
         // [Tahap 5] Wajibkan alasan override apabila terjadi perubahan harga katalog/komputasi
@@ -597,14 +682,19 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * Memeriksa apakah dasar perhitungan tagihan (`cost` atau `unit_price`) kosong.
+     * Memeriksa apakah dasar perhitungan tagihan (`cost`, `unit_price`, atau parameter formula) kosong.
      *
      * @param  ServicePricingType  $type  Tipe harga item
      * @param  array<string, mixed>  $state  State item
+     * @param  string|null  $computedAmount  Hasil hitung terbaru (untuk item formula maritim)
      * @return bool True jika dasar tidak tersedia
      */
-    private function lacksBase(ServicePricingType $type, array $state): bool
+    private function lacksBase(ServicePricingType $type, array $state, ?string $computedAmount = null): bool
     {
+        if ($type->isFormula()) {
+            return $computedAmount === null;
+        }
+
         return match ($type) {
             ServicePricingType::CostPlusPercent => $state['cost'] === null,
             ServicePricingType::FixedUnit => $state['unit_price'] === null,
@@ -613,15 +703,43 @@ class JobOrderItemController extends Controller
     }
 
     /**
-     * Menghitung nilai tagihan dari state harga item saat ini.
+     * Menyusun konteks lengkap untuk perhitungan rumus `JobSheetPricing::compute()`.
      *
-     * @param  ServicePricingType  $type  Tipe harga item
-     * @param  array<string, mixed>  $state  State item
-     * @return string|null Nominal terhitung atau `null`
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
      */
-    private function computed(ServicePricingType $type, array $state): ?string
+    private function pricingContext(JobOrder $order, ?ServiceItem $catalogItem, array $state): array
     {
-        return $this->pricing->computedBilling($type, $state['qty'], $state['unit_price'], $state['cost'], $state['fee_pct']);
+        $config = $catalogItem?->formula_config ?? [];
+        $primary = $order->vessel?->grt_numeric;
+        $secondary = $order->secondaryVessel?->grt_numeric;
+        $combine = ($config['combine_tug_barge'] ?? true) !== false;
+
+        $gt = null;
+        if ($primary !== null) {
+            $gt = $combine && $secondary !== null
+                ? (string) BigDecimal::of($primary)->plus($secondary)->toScale(2)
+                : (string) $primary;
+        } elseif ($secondary !== null) {
+            $gt = (string) $secondary;
+        }
+
+        return [
+            'currency' => $order->currency,
+            'qty' => $state['qty'],
+            'unit_price' => $state['unit_price'],
+            'cost' => $state['cost'],
+            'cost_currency' => $state['cost_currency'] ?? null,
+            'cost_original' => $state['cost_original'] ?? null,
+            'exchange_rate' => $state['exchange_rate'] ?? null,
+            'fee_pct' => $state['fee_pct'],
+            'discount_pct' => $state['discount_pct'] ?? null,
+            'dock_days_excluded' => (int) ($state['dock_days_excluded'] ?? 0),
+            'gt' => $gt,
+            'trade_type' => $order->vessel?->trade_type ?? 'foreign',
+            'config' => $config,
+            'params' => is_array($state['formula_params'] ?? null) ? $state['formula_params'] : [],
+        ];
     }
 
     /**
@@ -656,10 +774,10 @@ class JobOrderItemController extends Controller
         $requestedByName = $item->requestedBy?->name;
         // The relation serialises as `requested_by`, which would overwrite the foreign key of the same name.
         $item->unsetRelation('requestedBy');
-        $item->serviceItem?->setVisible(['id', 'code', 'name', 'pricing_type', 'unit']);
+        $item->serviceItem?->setVisible(['id', 'code', 'name', 'pricing_type', 'unit', 'formula_config']);
 
         if (! $canSeeCosts) {
-            $item->makeHidden(['cost', 'fee_pct']);
+            $item->makeHidden(['cost', 'cost_currency', 'cost_original', 'exchange_rate', 'fee_pct']);
         }
 
         $row = $item->toArray();

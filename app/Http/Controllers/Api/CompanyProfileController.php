@@ -64,10 +64,13 @@ class CompanyProfileController extends Controller
         // [Tahap 1] Validasi hanya field resmi yang dikirimkan oleh klien
         $rules = [
             'name' => ['nullable', 'string', 'max:255', self::CLEAN_TEXT],
+            'tagline' => ['nullable', 'string', 'max:255', self::CLEAN_TEXT],
             'address' => ['nullable', 'string', 'max:1000', self::CLEAN_TEXT],
             'npwp' => ['nullable', 'string', 'max:32', self::CLEAN_TEXT],
             'phone' => ['nullable', 'string', 'max:64', self::CLEAN_TEXT],
+            'fax' => ['nullable', 'string', 'max:64', self::CLEAN_TEXT],
             'email' => ['nullable', 'string', 'email', 'max:255', self::CLEAN_TEXT],
+            'website' => ['nullable', 'string', 'max:255', self::CLEAN_TEXT],
         ];
 
         $sent = array_intersect_key($rules, $request->all());

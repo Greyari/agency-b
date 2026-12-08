@@ -30,7 +30,7 @@ class BankAccount extends BaseModel
     // ============================================================================
 
     /** @var list<string> */
-    protected $fillable = ['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch', 'is_default', 'is_active'];
+    protected $fillable = ['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch', 'location', 'is_default', 'is_active'];
 
     /**
      * Konversi tipe data atribut otomatis.
@@ -50,7 +50,7 @@ class BankAccount extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch', 'is_default', 'is_active'])
+            ->logOnly(['currency', 'bank_name', 'account_name', 'account_number', 'swift_code', 'branch', 'location', 'is_default', 'is_active'])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)

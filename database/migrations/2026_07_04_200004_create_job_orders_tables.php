@@ -34,6 +34,10 @@ return new class extends Migration
             $table->string('jo_number', 32)->unique();
             $table->foreignUuid('agency_vessel_id')->index()->constrained('agency_vessels');
             $table->string('vessel_name');
+            $table->foreignUuid('secondary_vessel_id')->nullable()->index()->constrained('agency_vessels')->nullOnDelete();
+            $table->string('secondary_vessel_name', 255)->nullable();
+            $table->string('call_type', 20)->nullable();
+            $table->string('subject', 255)->nullable();
             $table->uuid('owner_id')->nullable()->index();
             $table->string('owner_name')->nullable();
             $table->string('status')->default('enquiry');

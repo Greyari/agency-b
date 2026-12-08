@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\ServicePricingType;
+use App\Models\Client;
 use App\Models\ServiceItem;
 use App\Models\ServiceItemPrice;
 use Carbon\CarbonInterface;
@@ -21,8 +22,8 @@ use Illuminate\Support\Carbon;
  * 2. Ambil seluruh `ServiceItemPrice` untuk item & mata uang yang periode berlakunya
  *    mencakup `$date` (`valid_from <= day` dan `valid_to IS NULL OR valid_to >= day`)
  *    menggunakan `whereDate()` demi akurasi lintas PostgreSQL/SQLite.
- * 3. Untuk `FixedUnit`: prioritaskan baris khusus klien (`client_price`), lalu baris
- *    umum (`general_price`), atau fallback `'manual'`.
+ * 3. Untuk `FixedUnit` / formula maritim: prioritaskan baris khusus klien (`client_price`),
+ *    lalu baris umum (`general_price`), atau `formula_config` / `'manual'`.
  * 4. Untuk `CostPlusPercent`: prioritaskan `fee_pct` klien -> `fee_pct` umum ->
  *    `default_fee_pct` item.
  * ============================================================================
@@ -48,31 +49,32 @@ class CatalogPricing
         }
 
         // [Tahap 2] Muat baris tarif klien & tarif umum yang masih aktif pada tanggal layanan
-        $day = ($date instanceof CarbonInterface ? $date : Carbon::parse($date))->format('Y-m-d');
+        [$clientRow, $generalRow] = $this->matchingRows($item, $clientId, $currency, $date);
 
-        $rows = ServiceItemPrice::query()
-            ->where('service_item_id', $item->id)
-            ->where('currency', $currency)
-            ->where(fn ($q) => $q->whereNull('client_id')->when($clientId !== null, fn ($q) => $q->orWhere('client_id', $clientId)))
-            // whereDate on both ends: see ServiceItemPrice. A value stored with a time part would lose its boundary day on SQLite under a raw comparison.
-            ->whereDate('valid_from', '<=', $day)
-            ->where(fn ($q) => $q->whereNull('valid_to')->orWhereDate('valid_to', '>=', $day))
-            ->orderByDesc('valid_from')
-            ->orderBy('id')
-            ->get();
-
-        $clientRow = $clientId === null ? null : $rows->first(fn (ServiceItemPrice $row) => $row->client_id === $clientId);
-        $generalRow = $rows->first(fn (ServiceItemPrice $row) => $row->client_id === null);
-
-        // [Tahap 3] Resolusi harga untuk FixedUnit (klien -> umum -> manual)
-        if ($item->pricing_type === ServicePricingType::FixedUnit) {
+        // [Tahap 3] Resolusi harga untuk FixedUnit & tipe formula maritim (klien -> umum -> formula_config/manual)
+        if ($item->pricing_type === ServicePricingType::FixedUnit || $item->pricing_type->isFormula()) {
             $row = $clientRow ?? $generalRow;
 
-            return $row === null ? $manual : [
-                'source' => $row === $clientRow ? 'client_price' : 'general_price',
-                'unit_price' => $row->unit_price,
-                'fee_pct' => null,
-            ];
+            if ($row !== null) {
+                return [
+                    'source' => $row === $clientRow ? 'client_price' : 'general_price',
+                    'unit_price' => $row->unit_price,
+                    'fee_pct' => null,
+                ];
+            }
+
+            if ($item->pricing_type->isFormula()) {
+                $config = $item->formula_config ?? [];
+                $defaultRate = $config['rate_per_gt'] ?? $config['var_rate'] ?? null;
+
+                return [
+                    'source' => 'general_price',
+                    'unit_price' => $defaultRate !== null ? (string) $defaultRate : null,
+                    'fee_pct' => null,
+                ];
+            }
+
+            return $manual;
         }
 
         // [Tahap 4] Resolusi fee untuk CostPlusPercent (klien -> umum -> default item)
@@ -87,6 +89,62 @@ class CatalogPricing
             'source' => $clientRow?->fee_pct !== null ? 'client_price' : 'general_price',
             'unit_price' => null,
             'fee_pct' => $fee,
+        ];
+    }
+
+    /**
+     * Mengembalikan persentase diskon default yang berlaku untuk item, klien, mata uang, dan tanggal layanan
+     * (`service_item_prices.discount_pct` -> `clients.default_discount_pct` untuk item non-ad-hoc/non-cost-plus).
+     *
+     * @param  ServiceItem  $item  Item katalog layanan
+     * @param  string|null  $clientId  UUID klien
+     * @param  string  $currency  Kode mata uang
+     * @param  CarbonInterface|string  $date  Tanggal layanan
+     * @return string|null Persentase diskon atau `null`
+     */
+    public function discountPct(ServiceItem $item, ?string $clientId, string $currency, CarbonInterface|string $date): ?string
+    {
+        if ($item->pricing_type === ServicePricingType::AdHoc) {
+            return null;
+        }
+
+        [$clientRow, $generalRow] = $this->matchingRows($item, $clientId, $currency, $date);
+        $priceDiscount = ($clientRow ?? $generalRow)?->discount_pct;
+
+        if ($priceDiscount !== null) {
+            return $priceDiscount;
+        }
+
+        if ($clientId === null || $item->pricing_type === ServicePricingType::CostPlusPercent) {
+            return null;
+        }
+
+        return Client::find($clientId)?->default_discount_pct;
+    }
+
+    /**
+     * Memuat pasangan `[clientRow, generalRow]` yang aktif pada `$date`.
+     *
+     * @return array{0: ServiceItemPrice|null, 1: ServiceItemPrice|null}
+     */
+    private function matchingRows(ServiceItem $item, ?string $clientId, string $currency, CarbonInterface|string $date): array
+    {
+        $day = ($date instanceof CarbonInterface ? $date : Carbon::parse($date))->format('Y-m-d');
+
+        $rows = ServiceItemPrice::query()
+            ->where('service_item_id', $item->id)
+            ->where('currency', $currency)
+            ->where(fn ($q) => $q->whereNull('client_id')->when($clientId !== null, fn ($q) => $q->orWhere('client_id', $clientId)))
+            // whereDate on both ends: see ServiceItemPrice. A value stored with a time part would lose its boundary day on SQLite under a raw comparison.
+            ->whereDate('valid_from', '<=', $day)
+            ->where(fn ($q) => $q->whereNull('valid_to')->orWhereDate('valid_to', '>=', $day))
+            ->orderByDesc('valid_from')
+            ->orderBy('id')
+            ->get();
+
+        return [
+            $clientId === null ? null : $rows->first(fn (ServiceItemPrice $row) => $row->client_id === $clientId),
+            $rows->first(fn (ServiceItemPrice $row) => $row->client_id === null),
         ];
     }
 }

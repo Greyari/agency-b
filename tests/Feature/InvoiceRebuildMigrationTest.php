@@ -50,7 +50,7 @@ final class InvoiceRebuildMigrationTest extends TestCase
         $this->assertContains('invoices_job_order_id_index', $indexes);
         $this->assertContains('invoices_invoice_number_revision_unique', $indexes);
         $this->assertContains('invoices_revises_invoice_id_unique', $indexes);
-        $this->assertContains('invoice_lines_invoice_id_job_order_item_id_unique', array_column(Schema::getIndexes('invoice_lines'), 'name'));
+        $this->assertContains('invoice_lines_invoice_id_job_order_item_id_line_kind_unique', array_column(Schema::getIndexes('invoice_lines'), 'name'));
         $this->assertContains('bank_accounts_one_default_per_currency', array_column(Schema::getIndexes('bank_accounts'), 'name'));
 
         $fk = fn (string $table, string $column) => collect(Schema::getForeignKeys($table))->first(fn (array $f) => $f['columns'] === [$column]);

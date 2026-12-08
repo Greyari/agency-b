@@ -26,7 +26,7 @@ final class CompanyProfile
     public const SETTING = 'company_profile';
 
     /** Daftar field resmi profil perusahaan. */
-    public const FIELDS = ['name', 'address', 'npwp', 'phone', 'email'];
+    public const FIELDS = ['name', 'address', 'npwp', 'phone', 'email', 'tagline', 'fax', 'website'];
 
     /**
      * Inisialisasi layanan profil perusahaan.

@@ -11,8 +11,9 @@ use Tests\TestCase;
  * Class JobOrderSchemaTest
  * ============================================================================
  * Deskripsi: Memverifikasi struktur skema akhir `job_orders`, `follow_ups`,
- * dan `invoices` pasca konsolidasi migrasi (penamaan tabel, foreign key,
- * indeks, serta siklus rollback dan migrasi ulang).
+ *            dan `invoices` pasca konsolidasi migrasi (penamaan tabel,
+ *            kolom kapal sekunder/towing, foreign key, indeks, serta siklus
+ *            rollback dan migrasi ulang).
  * ============================================================================
  */
 final class JobOrderSchemaTest extends TestCase
@@ -23,6 +24,15 @@ final class JobOrderSchemaTest extends TestCase
     {
         $this->assertTrue(Schema::hasTable('job_orders'));
         $this->assertFalse(Schema::hasTable('port_calls'));
+
+        foreach (['secondary_vessel_id', 'secondary_vessel_name', 'call_type', 'subject'] as $column) {
+            $this->assertTrue(Schema::hasColumn('job_orders', $column), "job_orders.{$column}");
+        }
+
+        $secondaryFk = collect(Schema::getForeignKeys('job_orders'))->first(fn (array $f) => $f['columns'] === ['secondary_vessel_id']);
+        $this->assertNotNull($secondaryFk);
+        $this->assertSame('agency_vessels', $secondaryFk['foreign_table']);
+        $this->assertSame('set null', $secondaryFk['on_delete']);
 
         foreach (['follow_ups', 'invoices'] as $table) {
             $this->assertTrue(Schema::hasColumn($table, 'job_order_id'), "$table.job_order_id");
@@ -47,6 +57,7 @@ final class JobOrderSchemaTest extends TestCase
             'job_orders_eta_index',
             'job_orders_owner_id_index',
             'job_orders_agency_vessel_id_index',
+            'job_orders_secondary_vessel_id_index',
             'job_orders_marketing_pic_id_index',
             'job_orders_ops_pic_id_index',
             'job_orders_jo_number_unique',

@@ -31,7 +31,7 @@ class ServiceItem extends BaseModel
     // ============================================================================
 
     /** @var list<string> */
-    protected $fillable = ['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'is_active'];
+    protected $fillable = ['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'formula_config', 'is_active'];
 
     /**
      * Konversi tipe data atribut otomatis.
@@ -44,6 +44,7 @@ class ServiceItem extends BaseModel
             'pricing_type' => ServicePricingType::class,
             'is_active' => 'boolean',
             'default_fee_pct' => 'decimal:2',
+            'formula_config' => 'array',
         ];
     }
 
@@ -55,7 +56,7 @@ class ServiceItem extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'is_active'])
+            ->logOnly(['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'formula_config', 'is_active'])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)

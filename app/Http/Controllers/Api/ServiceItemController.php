@@ -10,6 +10,8 @@ use App\Models\JobOrder;
 use App\Models\JobOrderItem;
 use App\Models\ServiceItem;
 use App\Services\CatalogPricing;
+use App\Services\JobSheetPricing;
+use Brick\Math\BigDecimal;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -48,7 +50,7 @@ class ServiceItemController extends Controller
     // ============================================================================
 
     /** Daftar kunci payload camelCase yang diizinkan pada request create/update. */
-    private const KEYS = ['categoryId', 'code', 'name', 'pricingType', 'unit', 'defaultFeePct', 'isActive'];
+    private const KEYS = ['categoryId', 'code', 'name', 'pricingType', 'unit', 'defaultFeePct', 'formulaConfig', 'isActive'];
 
     // ============================================================================
     // 2. ENDPOINT KATALOG & KUTIPAN HARGA (HTTP HANDLERS)
@@ -183,7 +185,7 @@ class ServiceItemController extends Controller
      * @param  CatalogPricing  $pricing  Layanan resolusi tarif katalog
      * @return JsonResponse Kutipan harga (`fee_pct` disembunyikan bila tanpa `costs.view`)
      */
-    public function priceQuote(Request $request, ServiceItem $item, CatalogPricing $pricing): JsonResponse
+    public function priceQuote(Request $request, ServiceItem $item, CatalogPricing $pricing, JobSheetPricing $sheetPricing): JsonResponse
     {
         // [Tahap 1] Validasi UUID job order aktif dan tanggal layanan
         $data = $request->validate([
@@ -192,8 +194,9 @@ class ServiceItemController extends Controller
         ]);
 
         // [Tahap 2] Hitung tarif berlaku melalui CatalogPricing dan sembunyikan fee_pct jika perlu
-        $jobOrder = JobOrder::findOrFail($data['job_order_id']);
+        $jobOrder = JobOrder::with(['vessel', 'secondaryVessel'])->findOrFail($data['job_order_id']);
         $quote = $pricing->quote($item, $jobOrder->owner_id, $jobOrder->currency, $data['service_date']);
+        $discountPct = $pricing->discountPct($item, $jobOrder->owner_id, $jobOrder->currency, $data['service_date']);
 
         $row = [
             'pricing_type' => $item->pricing_type->value,
@@ -202,6 +205,39 @@ class ServiceItemController extends Controller
             'service_date' => $data['service_date'],
             ...$quote,
         ];
+
+        if ($discountPct !== null) {
+            $row['discount_pct'] = $discountPct;
+        }
+
+        if ($item->pricing_type->isFormula()) {
+            $resolvedGt = $this->resolveJobOrderGt($jobOrder, $item->formula_config ?? []);
+            $tradeType = $request->query('tradeType', $jobOrder->vessel?->trade_type ?? 'foreign');
+            $calc = $sheetPricing->compute($item->pricing_type, [
+                'currency' => $jobOrder->currency,
+                'qty' => $request->query('qty', '1'),
+                'unit_price' => $quote['unit_price'],
+                'discount_pct' => $request->query('discountPct', $discountPct),
+                'dock_days_excluded' => (int) $request->query('dockDaysExcluded', '0'),
+                'exchange_rate' => $request->query('exchangeRate'),
+                'gt' => $request->query('gt', $resolvedGt),
+                'trade_type' => $tradeType,
+                'config' => $item->formula_config ?? [],
+                'params' => array_filter([
+                    'days' => $request->query('days'),
+                    'periods' => $request->query('periods'),
+                    'trips' => $request->query('trips'),
+                    'hours' => $request->query('hours'),
+                    'ways' => $request->query('ways'),
+                    'tug_count' => $request->query('tugCount'),
+                ], fn ($v) => $v !== null && $v !== ''),
+            ]);
+
+            $row['resolved_gt'] = $resolvedGt;
+            $row['trade_type'] = $tradeType;
+            $row['billing_amount'] = $calc['billing_amount'];
+            $row['formula_text'] = $calc['formula_text'];
+        }
 
         if (! $this->canSeeCosts($request)) {
             unset($row['fee_pct']);
@@ -261,6 +297,7 @@ class ServiceItemController extends Controller
             'pricingType' => $current->pricing_type->value,
             'unit' => $current->unit,
             'defaultFeePct' => $current->default_fee_pct,
+            'formulaConfig' => $current->formula_config,
             'isActive' => $current->is_active,
         ];
 
@@ -293,6 +330,7 @@ class ServiceItemController extends Controller
             'defaultFeePct' => $costPlus
                 ? ['bail', 'required', 'numeric', 'min:0', 'max:999.99', 'decimal:0,2']
                 : ['bail', 'nullable', 'prohibited'],
+            'formulaConfig' => ['nullable', 'array'],
             'isActive' => ['required', 'boolean'],
         ], [
             'code.regex' => 'The code may use A-Z, 0-9, dot, underscore and hyphen, and must start with a letter or a digit.',
@@ -322,8 +360,29 @@ class ServiceItemController extends Controller
             'pricing_type' => $validated['pricingType'],
             'unit' => $validated['unit'] ?? null,
             'default_fee_pct' => $costPlus ? $validated['defaultFeePct'] : null,
+            'formula_config' => $validated['formulaConfig'] ?? null,
             'is_active' => in_array($validated['isActive'], [true, 1, '1'], true),
         ];
+    }
+
+    /**
+     * Menghitung GRT numerik gabungan kapal utama + tongkang untuk pratinjau rumus maritim.
+     *
+     * @param  array<string, mixed>  $config
+     */
+    private function resolveJobOrderGt(JobOrder $jobOrder, array $config): ?string
+    {
+        $primary = $jobOrder->vessel?->grt_numeric;
+        $secondary = $jobOrder->secondaryVessel?->grt_numeric;
+        $combine = ($config['combine_tug_barge'] ?? true) !== false;
+
+        if ($primary !== null) {
+            return $combine && $secondary !== null
+                ? (string) BigDecimal::of($primary)->plus($secondary)->toScale(2)
+                : (string) $primary;
+        }
+
+        return $secondary !== null ? (string) $secondary : null;
     }
 
     /**

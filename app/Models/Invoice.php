@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Support\Audit;
 use App\Support\Money;
+use Brick\Math\RoundingMode;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -38,8 +39,8 @@ class Invoice extends BaseModel
     // 1. KONSTANTA DOMAIN (CONSTANTS)
     // ============================================================================
 
-    /** Jenis invoice yang didukung sistem. */
-    public const TYPES = ['pre_departure', 'additional'];
+    /** Jenis invoice yang didukung sistem (`proforma` dikecualikan dari revenue & kunci over-billing). */
+    public const TYPES = ['pre_departure', 'additional', 'proforma'];
 
     /** Mata uang resmi untuk klien, harga katalog, job order, dan invoice. */
     public const CURRENCIES = ['USD', 'SGD', 'IDR'];
@@ -56,8 +57,8 @@ class Invoice extends BaseModel
     /** Peta bulan Romawi untuk format nomor invoice resmi. */
     public const ROMAN_MONTHS = [1 => 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
-    /** Batas baris maksimal per invoice (429 baris real terbesar; 500 aman untuk memori DomPDF & timeout proxy 45s). */
-    public const MAX_LINES = 500;
+    /** Batas baris maksimal per invoice (mendukung invoice operasional & anak handling fee). */
+    public const MAX_LINES = 1000;
 
     // ============================================================================
     // 2. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
@@ -66,15 +67,15 @@ class Invoice extends BaseModel
     /** @var list<string> */
     protected $fillable = [
         'job_order_id', 'type', 'status', 'invoice_number', 'revision', 'revises_invoice_id', 'currency',
-        'invoice_date', 'due_date', 'bank_account_id', 'issued_at', 'issued_by', 'paid_at', 'voided_at', 'void_reason',
-        'issue_snapshot', 'notes',
+        'invoice_date', 'due_date', 'bank_account_id', 'less_proforma_id', 'advance_deduction',
+        'issued_at', 'issued_by', 'paid_at', 'voided_at', 'void_reason', 'issue_snapshot', 'notes',
     ];
 
     /** @var list<string> */
     protected $hidden = ['issue_snapshot', 'lines_sum'];
 
-    /** `total` reads the lines or the `lines_sum` alias, `billed_to` the job order: eager-load them before serialising a list. */
-    protected $appends = ['display_number', 'total', 'billed_to'];
+    /** `subtotal` & `total` read `lines`/`lines_sum` (`total` = net after `advance_deduction`); `billed_to` reads jobOrder. */
+    protected $appends = ['display_number', 'subtotal', 'total', 'billed_to'];
 
     /**
      * Konversi tipe data atribut otomatis.
@@ -85,6 +86,7 @@ class Invoice extends BaseModel
     {
         return [
             'revision' => 'integer',
+            'advance_deduction' => 'decimal:2',
             'invoice_date' => 'date:Y-m-d',
             'due_date' => 'date:Y-m-d',
             'issued_at' => 'datetime',
@@ -105,7 +107,7 @@ class Invoice extends BaseModel
         return LogOptions::defaults()
             ->logOnly([
                 'job_order_id', 'type', 'status', 'invoice_number', 'revision', 'revises_invoice_id', 'currency', 'invoice_date', 'due_date',
-                'bank_account_id', 'issued_at', 'issued_by', 'paid_at', 'voided_at', 'void_reason', 'notes',
+                'bank_account_id', 'less_proforma_id', 'advance_deduction', 'issued_at', 'issued_by', 'paid_at', 'voided_at', 'void_reason', 'notes',
             ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
@@ -178,6 +180,24 @@ class Invoice extends BaseModel
         return $this->hasOne(self::class, 'revises_invoice_id');
     }
 
+    /**
+     * Proforma invoice sumber uang muka yang dipotongkan pada invoice final ini.
+     *
+     * @return BelongsTo<self, $this>
+     */
+    public function lessProforma(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'less_proforma_id');
+    }
+
+    /**
+     * Menandakan apakah invoice ini bertipe proforma (non-pendapatan & tanpa nomor seri AST.INV).
+     */
+    public function isProforma(): bool
+    {
+        return $this->type === 'proforma';
+    }
+
     // ============================================================================
     // 4. QUERY SCOPES (SCOPES)
     // ============================================================================
@@ -231,15 +251,32 @@ class Invoice extends BaseModel
     }
 
     /**
-     * Total tagihan terformat dua desimal dari alias `lines_sum` atau penjumlahan relasi `lines`.
+     * Subtotal sebelum potongan `advance_deduction` dari alias `lines_sum` atau penjumlahan `lines`.
+     *
+     * @return Attribute<string, never>
+     */
+    protected function subtotal(): Attribute
+    {
+        return Attribute::get(fn (): string => Money::format(array_key_exists('lines_sum', $this->attributes)
+            ? Money::of($this->attributes['lines_sum'] ?? 0)
+            : Money::sum($this->lines->pluck('amount'))));
+    }
+
+    /**
+     * Total tagihan netto terformat dua desimal (`subtotal - advance_deduction`).
      *
      * @return Attribute<string, never>
      */
     protected function total(): Attribute
     {
-        return Attribute::get(fn (): string => Money::format(array_key_exists('lines_sum', $this->attributes)
-            ? Money::of($this->attributes['lines_sum'] ?? 0)
-            : Money::sum($this->lines->pluck('amount'))));
+        return Attribute::get(function (): string {
+            $gross = array_key_exists('lines_sum', $this->attributes)
+                ? Money::of($this->attributes['lines_sum'] ?? 0)
+                : Money::sum($this->lines->pluck('amount'));
+            $advance = $this->advance_deduction === null ? Money::of(0) : Money::of($this->advance_deduction);
+
+            return Money::format($gross->minus($advance)->toScale(2, RoundingMode::HalfUp));
+        });
     }
 
     /**

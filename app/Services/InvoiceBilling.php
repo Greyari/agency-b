@@ -52,6 +52,7 @@ final class InvoiceBilling
         $rows = DB::table('invoice_lines')
             ->join('invoices', 'invoices.id', '=', 'invoice_lines.invoice_id')
             ->whereIn('invoice_lines.job_order_item_id', $itemIds)
+            ->where('invoices.type', '<>', 'proforma')
             ->whereIn('invoices.status', Invoice::BILLED_STATUSES)
             ->when($exceptInvoiceId, fn ($query, $id) => $query->where('invoices.id', '<>', $id))
             ->get(['invoice_lines.job_order_item_id', 'invoice_lines.amount']);
@@ -128,6 +129,7 @@ final class InvoiceBilling
         $lines = DB::table('invoice_lines')
             ->join('invoices', 'invoices.id', '=', 'invoice_lines.invoice_id')
             ->where('invoices.job_order_id', $jobOrder->id)
+            ->where('invoices.type', '<>', 'proforma')
             ->whereIn('invoices.status', Invoice::REVENUE_STATUSES)
             ->get(['invoice_lines.category_id', 'invoice_lines.job_order_item_id', 'invoice_lines.amount', 'invoices.status']);
 
@@ -270,6 +272,7 @@ final class InvoiceBilling
 
         $active = DB::table('invoices')
             ->whereIn('job_order_id', $jobOrderIds)
+            ->where('type', '<>', 'proforma')
             ->where('status', '<>', 'void')
             ->get(['job_order_id', 'status'])
             ->groupBy('job_order_id');

@@ -53,10 +53,23 @@ class JobOrderController extends Controller
 
     /** Peta kunci camelCase request -> kolom snake_case (`picInternal` read-only sejak B3). */
     private const FIELDS = [
-        'vesselName' => 'vessel_name', 'ownerId' => 'owner_id', 'ownerName' => 'owner_name',
-        'eta' => 'eta', 'etd' => 'etd', 'ata' => 'ata', 'atd' => 'atd',
-        'location' => 'location', 'superintendent' => 'superintendent', 'notes' => 'notes',
-        'marketingPicId' => 'marketing_pic_id', 'opsPicId' => 'ops_pic_id', 'currency' => 'currency',
+        'vesselName' => 'vessel_name',
+        'secondaryVesselId' => 'secondary_vessel_id',
+        'secondaryVesselName' => 'secondary_vessel_name',
+        'callType' => 'call_type',
+        'subject' => 'subject',
+        'ownerId' => 'owner_id',
+        'ownerName' => 'owner_name',
+        'eta' => 'eta',
+        'etd' => 'etd',
+        'ata' => 'ata',
+        'atd' => 'atd',
+        'location' => 'location',
+        'superintendent' => 'superintendent',
+        'notes' => 'notes',
+        'marketingPicId' => 'marketing_pic_id',
+        'opsPicId' => 'ops_pic_id',
+        'currency' => 'currency',
     ];
 
     /**
@@ -80,7 +93,9 @@ class JobOrderController extends Controller
     {
         $compact = $request->boolean('compact');
 
-        $query = $compact ? JobOrder::query()->with(['vessel:id,name,flag,grt']) : $this->boardQuery();
+        $query = $compact
+            ? JobOrder::query()->with(['vessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type', 'secondaryVessel:id,name,flag,grt,grt_numeric'])
+            : $this->boardQuery();
 
         if (($ids = $this->idList($request)) !== null) {
             $query->whereIn('id', $ids);
@@ -92,6 +107,8 @@ class JobOrderController extends Controller
             $query->where(fn ($q) => $q
                 ->whereLike('jo_number', "%{$search}%")
                 ->orWhereLike('vessel_name', "%{$search}%")
+                ->orWhereLike('secondary_vessel_name', "%{$search}%")
+                ->orWhereLike('subject', "%{$search}%")
                 ->orWhereLike('owner_name', "%{$search}%")
                 ->orWhereLike('superintendent', "%{$search}%"));
         }
@@ -150,12 +167,22 @@ class JobOrderController extends Controller
         // The client's default currency unless the caller chose one: one currency per job order (B3).
         $data['currency'] ??= Client::find($data['owner_id'] ?? null)?->default_currency ?? 'USD';
 
-        // [Tahap 2] Cari atau buat entitas kapal secara race-safe
+        // [Tahap 2] Cari atau buat entitas kapal utama & tongkang/kapal kedua secara race-safe
         $vessel = $this->findOrCreateVessel(
             trim($data['vessel_name']),
             $request->input('flag') ?: null,
             $request->input('grt') ?: null,
         );
+
+        $data = $this->resolveSecondaryVessel($data, $request);
+
+        if (! filled($data['subject'] ?? null)) {
+            $data['subject'] = JobOrder::composeSubject(
+                $data['vessel_name'],
+                $data['secondary_vessel_name'] ?? null,
+                $data['call_type'] ?? null,
+            );
+        }
 
         // [Tahap 3] Simpan job order dalam DB::transaction agar gagal simpan tidak membakar nomor JO
         // A transaction, so a failed insert gives its JO number back (see JobOrder::booted). A new job order has no
@@ -169,7 +196,7 @@ class JobOrderController extends Controller
         });
 
         return response()->json(['data' => $this->withBillingStatus(
-            $jobOrder->load(['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name'])->loadCount(['items', 'invoices'])
+            $jobOrder->load(['vessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name', 'secondaryVessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name', 'marketingPic:id,name', 'opsPic:id,name'])->loadCount(['items', 'invoices'])
         )], 201);
     }
 
@@ -185,6 +212,21 @@ class JobOrderController extends Controller
         // [Tahap 1] Validasi payload parsial (nama kapal hanya diubah dari halaman kapal)
         $data = $this->validatePayload($request, $jobOrder);
         unset($data['vessel_name']); // vessel is fixed once created; rename via vessels page
+
+        $previousAutoSubject = JobOrder::composeSubject($jobOrder->vessel_name, $jobOrder->secondary_vessel_name, $jobOrder->call_type);
+        $data = $this->resolveSecondaryVessel($data, $request);
+
+        $nextSecondary = array_key_exists('secondary_vessel_name', $data) ? $data['secondary_vessel_name'] : $jobOrder->secondary_vessel_name;
+        $nextCallType = array_key_exists('call_type', $data) ? $data['call_type'] : $jobOrder->call_type;
+        $metaChanged = array_key_exists('secondary_vessel_id', $data)
+            || array_key_exists('secondary_vessel_name', $data)
+            || array_key_exists('call_type', $data);
+
+        if (array_key_exists('subject', $data) && ! filled($data['subject'])) {
+            $data['subject'] = JobOrder::composeSubject($jobOrder->vessel_name, $nextSecondary, $nextCallType);
+        } elseif (! array_key_exists('subject', $data) && $metaChanged && ($jobOrder->subject === null || $jobOrder->subject === $previousAutoSubject)) {
+            $data['subject'] = JobOrder::composeSubject($jobOrder->vessel_name, $nextSecondary, $nextCallType);
+        }
 
         $currencyChanges = array_key_exists('currency', $data) && $data['currency'] !== $jobOrder->currency;
 
@@ -207,7 +249,7 @@ class JobOrderController extends Controller
         });
 
         return response()->json(['data' => $this->withBillingStatus(
-            $jobOrder->fresh(['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'])->loadCount(['items', 'invoices'])
+            $jobOrder->fresh($this->boardRelations())->loadCount(['items', 'invoices'])
         )]);
     }
 
@@ -322,7 +364,13 @@ class JobOrderController extends Controller
      */
     private function boardRelations(): array
     {
-        return ['vessel:id,name,flag,grt', 'marketingPic:id,name', 'opsPic:id,name', 'followUps'];
+        return [
+            'vessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name',
+            'secondaryVessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name',
+            'marketingPic:id,name',
+            'opsPic:id,name',
+            'followUps',
+        ];
     }
 
     /**
@@ -368,10 +416,46 @@ class JobOrderController extends Controller
         }
 
         try {
-            return AgencyVessel::create(['name' => $name, 'flag' => $flag, 'grt' => $grt]);
+            return AgencyVessel::create([
+                'name' => $name,
+                'flag' => $flag,
+                'grt' => $grt,
+                'grt_numeric' => AgencyVessel::parseNumericGrt($grt),
+            ]);
         } catch (UniqueConstraintViolationException) {
             return $find() ?? throw new \RuntimeException('Vessel lookup failed after unique violation.');
         }
+    }
+
+    /**
+     * Menyelaraskan pasangan `secondary_vessel_id` dan `secondary_vessel_name` untuk kombinasi tug + barge.
+     *
+     * @param  array<string, mixed>  $data  Payload tervalidasi
+     * @param  Request  $request  Payload HTTP masuk (opsional `secondaryFlag` / `secondaryGrt`)
+     * @return array<string, mixed> Data dengan `secondary_vessel_id` & `secondary_vessel_name` tersinkron
+     */
+    private function resolveSecondaryVessel(array $data, Request $request): array
+    {
+        $hasId = array_key_exists('secondary_vessel_id', $data);
+        $hasName = array_key_exists('secondary_vessel_name', $data);
+
+        if ($hasId) {
+            if ($data['secondary_vessel_id'] === null) {
+                $data['secondary_vessel_name'] ??= null;
+            } elseif (! $hasName || ! filled($data['secondary_vessel_name'])) {
+                $data['secondary_vessel_name'] = AgencyVessel::find($data['secondary_vessel_id'])?->name;
+            }
+        } elseif ($hasName && filled($data['secondary_vessel_name'])) {
+            $barge = $this->findOrCreateVessel(
+                trim((string) $data['secondary_vessel_name']),
+                $request->input('secondaryFlag') ?: null,
+                $request->input('secondaryGrt') ?: null,
+            );
+            $data['secondary_vessel_id'] = $barge->id;
+            $data['secondary_vessel_name'] = $barge->name;
+        }
+
+        return $data;
     }
 
     /**
@@ -404,6 +488,10 @@ class JobOrderController extends Controller
         // [Tahap 2] Validasi aturan tipe (uuid/integer sebelum exists untuk mencegah 500 di PostgreSQL)
         $rules = [
             'vessel_name' => [$current === null ? 'required' : 'sometimes', 'string', 'max:255'],
+            'secondary_vessel_id' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:agency_vessels,id'],
+            'secondary_vessel_name' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'call_type' => ['sometimes', 'nullable', Rule::in(JobOrder::CALL_TYPES)],
+            'subject' => ['sometimes', 'nullable', 'string', 'max:255'],
             // The type rule (uuid, integer) stays before `exists`: Laravel never runs `exists` once an earlier rule failed,
             // and on PostgreSQL an `exists` query with a malformed id is a 500, not "does not exist". SQLite cannot see
             // the difference; tests/Integration/JobOrderFieldsPostgresTest fails when the order is lost.

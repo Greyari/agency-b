@@ -177,7 +177,7 @@ final class InvoiceIssueTest extends TestCase
         $this->billingSetup();
         $vessel = AgencyVessel::create(['name' => 'MV SNAPSHOT', 'flag' => 'Panama', 'grt' => '1234']);
         $client = Client::create([
-            'name' => 'Acme', 'legal_name' => 'Acme Shipping Pte Ltd', 'billing_address' => '1 Old Road', 'contact_name' => 'Tan', 'contact_email' => 'tan@example.test',
+            'name' => 'Acme', 'legal_name' => 'Acme Shipping Pte Ltd', 'billing_address' => '1 Old Road', 'contact_name' => 'Tan', 'contact_email' => 'tan@example.test', 'contact_phone' => '+65 6000 1111',
         ]);
         $jo = JobOrder::create([
             'agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'owner_id' => $client->id, 'owner_name' => $client->name,
@@ -189,15 +189,17 @@ final class InvoiceIssueTest extends TestCase
 
         $snapshot = Invoice::findOrFail($id)->issue_snapshot;
         $this->assertSame(['company', 'client', 'job_order', 'bank'], array_keys($snapshot));
-        $this->assertSame(['name', 'address', 'npwp', 'phone', 'email'], array_keys($snapshot['company']));
+        $this->assertSame(['name', 'address', 'npwp', 'phone', 'email', 'tagline', 'fax', 'website'], array_keys($snapshot['company']));
         $this->assertSame('PT. Agency Test', $snapshot['company']['name']);
-        $this->assertSame(['name' => 'Acme Shipping Pte Ltd', 'address' => '1 Old Road', 'contact_name' => 'Tan', 'contact_email' => 'tan@example.test'], $snapshot['client']);
+        $this->assertSame(['name' => 'Acme Shipping Pte Ltd', 'address' => '1 Old Road', 'contact_name' => 'Tan', 'contact_email' => 'tan@example.test', 'contact_phone' => '+65 6000 1111'], $snapshot['client']);
         $this->assertSame([
-            'jo_number' => $jo->jo_number, 'vessel_name' => 'MV SNAPSHOT', 'flag' => 'Panama', 'grt' => '1234',
+            'jo_number' => $jo->jo_number, 'vessel_name' => 'MV SNAPSHOT',
+            'secondary_vessel_name' => null, 'call_type' => null, 'subject' => 'MV SNAPSHOT',
+            'flag' => 'Panama', 'grt' => '1234',
             'location' => 'Batu Ampar', 'eta' => '2026-03-01', 'etd' => '2026-03-05',
         ], $snapshot['job_order']);
         $this->assertSame([
-            'currency' => 'USD', 'bank_name' => 'Bank USD', 'account_name' => 'PT. Agency Test', 'account_number' => '111-USD', 'swift_code' => 'TESTIDJA', 'branch' => 'Batam',
+            'currency' => 'USD', 'bank_name' => 'Bank USD', 'account_name' => 'PT. Agency Test', 'account_number' => '111-USD', 'swift_code' => 'TESTIDJA', 'branch' => 'Batam', 'location' => 'Indonesia',
         ], $snapshot['bank']);
 
         // A year later: a new address, a new bank number, another company name.

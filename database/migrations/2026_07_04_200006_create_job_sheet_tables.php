@@ -42,12 +42,21 @@ return new class extends Migration
             $table->decimal('qty', 12, 3);
             $table->decimal('unit_price', 15, 2)->nullable();
             $table->decimal('cost', 15, 2)->nullable();
+            $table->string('cost_currency', 3)->nullable();
+            $table->decimal('cost_original', 15, 2)->nullable();
+            $table->decimal('exchange_rate', 15, 6)->nullable();
             $table->decimal('fee_pct', 5, 2)->nullable();
+            $table->decimal('discount_pct', 5, 2)->nullable();
+            $table->string('handling_fee_mode', 20)->default('inline');
             $table->decimal('billing_amount', 15, 2)->nullable();
             // Penanda apakah billing_amount diisi manual alih-alih dihitung otomatis dari katalog
             $table->boolean('billing_overridden')->default(false);
             $table->string('price_source');
             $table->text('price_override_reason')->nullable();
+            $table->string('crew_name', 120)->nullable();
+            $table->unsignedSmallInteger('dock_days_excluded')->default(0);
+            $table->json('formula_params')->nullable();
+            $table->text('formula_text')->nullable();
             $table->foreignId('requested_by')->nullable()->constrained('users')->nullOnDelete();
             $table->foreignId('created_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamps();

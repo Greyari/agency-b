@@ -43,7 +43,7 @@ class ServiceItemPriceController extends Controller
     // ============================================================================
 
     /** Daftar kunci payload camelCase yang diterima pada create/update harga. */
-    private const KEYS = ['clientId', 'currency', 'unitPrice', 'feePct', 'validFrom', 'validTo', 'notes'];
+    private const KEYS = ['clientId', 'currency', 'unitPrice', 'feePct', 'discountPct', 'validFrom', 'validTo', 'notes'];
 
     /** Batas tanggal minimal dan maksimal yang valid di PostgreSQL (menghindari 22008). */
     private const EARLIEST = '1900-01-01';
@@ -202,6 +202,7 @@ class ServiceItemPriceController extends Controller
             'currency' => $current->currency,
             'unitPrice' => $current->unit_price,
             'feePct' => $current->fee_pct,
+            'discountPct' => $current->discount_pct,
             'validFrom' => $current->valid_from->format('Y-m-d'),
             'validTo' => $current->valid_to?->format('Y-m-d'),
             'notes' => $current->notes,
@@ -217,6 +218,7 @@ class ServiceItemPriceController extends Controller
             // `uuid` before `exists`: on PostgreSQL an `exists` query with a malformed id is a 500, not "does not exist".
             'clientId' => ['bail', 'nullable', 'uuid', Rule::exists('clients', 'id')->whereNull('deleted_at')],
             'currency' => ['required', Rule::in(Invoice::CURRENCIES)],
+            'discountPct' => ['bail', 'nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
             'validFrom' => ['bail', 'required', 'date_format:Y-m-d', 'after_or_equal:'.self::EARLIEST, 'before_or_equal:'.self::LATEST],
             'validTo' => ['bail', 'nullable', 'date_format:Y-m-d', 'after_or_equal:validFrom', 'before_or_equal:'.self::LATEST],
             'notes' => ['nullable', 'string', 'max:1000'],
@@ -227,6 +229,9 @@ class ServiceItemPriceController extends Controller
         if ($item->pricing_type === ServicePricingType::FixedUnit) {
             $rules['unitPrice'] = ['bail', 'required', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'];
             $rules['feePct'] = ['bail', 'nullable', 'prohibited'];
+        } elseif ($item->pricing_type->isFormula()) {
+            $rules['unitPrice'] = ['bail', 'nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'];
+            $rules['feePct'] = ['bail', 'nullable', 'prohibited'];
         } else {
             $rules['unitPrice'] = ['bail', 'nullable', 'prohibited'];
             $rules['feePct'] = ['bail', 'nullable', 'numeric', 'min:0', 'max:999.99', 'decimal:0,2'];
@@ -235,7 +240,7 @@ class ServiceItemPriceController extends Controller
         $validated = Validator::make($candidate, $rules, [
             'unitPrice.required' => 'A fixed-unit item needs a unit price.',
             'unitPrice.prohibited' => 'A cost-plus item has a fee percentage, not a unit price.',
-            'feePct.prohibited' => 'A fixed-unit item has a unit price, not a fee percentage.',
+            'feePct.prohibited' => 'Only a cost-plus item has a fee percentage.',
             'validTo.after_or_equal' => 'The end of the period may not be before its start.',
         ])->validate();
 
@@ -244,6 +249,7 @@ class ServiceItemPriceController extends Controller
             'currency' => $validated['currency'],
             'unit_price' => $validated['unitPrice'] ?? null,
             'fee_pct' => $validated['feePct'] ?? null,
+            'discount_pct' => $validated['discountPct'] ?? null,
             'valid_from' => $validated['validFrom'],
             'valid_to' => $validated['validTo'] ?? null,
             'notes' => $validated['notes'] ?? null,

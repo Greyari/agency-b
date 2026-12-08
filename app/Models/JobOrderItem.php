@@ -37,10 +37,15 @@ class JobOrderItem extends BaseModel
     // 1. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
     // ============================================================================
 
+    /** Mode penyajian handling fee pada invoice (digabung atau baris terpisah). */
+    public const HANDLING_FEE_MODES = ['inline', 'separate_line'];
+
     /** @var list<string> */
     protected $fillable = [
-        'job_order_id', 'service_item_id', 'category_id', 'description', 'source', 'service_date', 'qty', 'unit_price', 'cost',
-        'fee_pct', 'billing_amount', 'billing_overridden', 'price_source', 'price_override_reason', 'requested_by', 'created_by',
+        'job_order_id', 'service_item_id', 'category_id', 'description', 'source', 'service_date', 'qty', 'unit_price',
+        'cost', 'cost_currency', 'cost_original', 'exchange_rate', 'fee_pct', 'discount_pct', 'handling_fee_mode',
+        'crew_name', 'dock_days_excluded', 'formula_params', 'formula_text',
+        'billing_amount', 'billing_overridden', 'price_source', 'price_override_reason', 'requested_by', 'created_by',
     ];
 
     /** @var list<string> */
@@ -60,7 +65,12 @@ class JobOrderItem extends BaseModel
             'qty' => 'decimal:3',
             'unit_price' => 'decimal:2',
             'cost' => 'decimal:2',
+            'cost_original' => 'decimal:2',
+            'exchange_rate' => 'decimal:6',
             'fee_pct' => 'decimal:2',
+            'discount_pct' => 'decimal:2',
+            'dock_days_excluded' => 'integer',
+            'formula_params' => 'array',
             'billing_amount' => 'decimal:2',
             'billing_overridden' => 'boolean',
         ];
@@ -75,8 +85,10 @@ class JobOrderItem extends BaseModel
     {
         return LogOptions::defaults()
             ->logOnly([
-                'job_order_id', 'service_item_id', 'category_id', 'description', 'source', 'service_date', 'qty', 'unit_price', 'cost',
-                'fee_pct', 'billing_amount', 'billing_overridden', 'price_source', 'price_override_reason', 'requested_by', 'created_by',
+                'job_order_id', 'service_item_id', 'category_id', 'description', 'source', 'service_date', 'qty', 'unit_price',
+                'cost', 'cost_currency', 'cost_original', 'exchange_rate', 'fee_pct', 'discount_pct', 'handling_fee_mode',
+                'crew_name', 'dock_days_excluded', 'formula_params', 'formula_text',
+                'billing_amount', 'billing_overridden', 'price_source', 'price_override_reason', 'requested_by', 'created_by',
             ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()

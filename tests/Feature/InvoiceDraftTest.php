@@ -82,7 +82,7 @@ final class InvoiceDraftTest extends TestCase
     {
         return [
             'no type' => [['type' => null], 'type'],
-            'an old type' => [['type' => 'proforma'], 'type'],
+            'an unknown type' => [['type' => 'final'], 'type'],
             'a chosen currency' => [['currency' => 'SGD'], 'currency'],
             'a chosen number' => [['invoiceNumber' => '0001/AST.INV/I/2026'], 'invoiceNumber'],
             'a chosen status' => [['status' => 'sent'], 'status'],
@@ -173,12 +173,12 @@ final class InvoiceDraftTest extends TestCase
         $this->assertSame(0, Invoice::count());
     }
 
-    public function test_more_than_five_hundred_lines_are_refused_and_five_hundred_are_not(): void
+    public function test_more_than_one_thousand_lines_are_refused_and_one_thousand_are_not(): void
     {
         $item = ['description' => 'Discount', 'amount' => '-1.00'];
 
-        $this->postDraft($this->jo, array_fill(0, 501, $item))->assertUnprocessable()->assertJsonValidationErrors(['lines']);
-        $this->postDraft($this->jo, array_fill(0, 500, $item))->assertCreated()->assertJsonCount(500, 'data.lines');
+        $this->postDraft($this->jo, array_fill(0, 1001, $item))->assertUnprocessable()->assertJsonValidationErrors(['lines']);
+        $this->postDraft($this->jo, array_fill(0, 1000, $item))->assertCreated()->assertJsonCount(1000, 'data.lines');
     }
 
     public function test_lines_keyed_by_name_are_refused(): void
@@ -616,6 +616,20 @@ final class InvoiceDraftTest extends TestCase
         foreach ([$list, $detail] as $body) {
             $this->assertStringNotContainsString('cost', Str::lower((string) json_encode($body)));
         }
+    }
+
+    public function test_detail_lines_carry_service_date_from_job_sheet_without_exposing_cost(): void
+    {
+        $item = $this->readyItem($this->jo, '100.00', ['cost' => '60.00', 'service_date' => '2026-03-10']);
+        $id = $this->postDraft($this->jo, [$this->billLine($item), ['description' => 'Discount', 'amount' => '-5.00']])->assertCreated()->json('data.id');
+
+        $detail = $this->getJson("/api/v1/invoices/{$id}")->assertOk()
+            ->assertJsonPath('data.lines.0.service_date', '2026-03-10')
+            ->assertJsonPath('data.lines.1.service_date', null)
+            ->assertJsonMissingPath('data.lines.0.item')
+            ->json('data');
+
+        $this->assertStringNotContainsString('cost', Str::lower((string) json_encode($detail)));
     }
 
     public function test_the_removed_routes_answer_404(): void

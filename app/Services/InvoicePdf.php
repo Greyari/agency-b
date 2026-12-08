@@ -32,8 +32,24 @@ final class InvoicePdf
     // 1. KONSTANTA & KONSTRUKTOR (CONSTANTS & CONSTRUCTOR)
     // ============================================================================
 
-    /** Peta label jenis invoice yang dicetak pada dokumen PDF. */
-    private const TYPES = ['pre_departure' => 'Pre-Departure', 'additional' => 'Additional'];
+    /** Peta label mata uang untuk blok informasi bank pada PDF AST. */
+    private const CURRENCY_NAMES = [
+        'USD' => 'USD ( United States Dollar )',
+        'SGD' => 'SGD ( Singapore Dollar )',
+        'IDR' => 'IDR ( Indonesia Rupiah )',
+    ];
+
+    /** Catatan standar 5 poin sesuai dokumen tagihan resmi PT. AST. */
+    private const ADDITIONAL_INFO = [
+        'If vessel delay to depart from the date of port dues that we charges on above proforma invoice/invoice, there will be additional cost for port dues which will be counted until vessel departure',
+        'Assist tug cost on above invoice is estimation only. The price may changes and amount would be charges to the Owner based on paid receipt we get from BP Batam.',
+        'Other cost (if any) will be send on the final/separate invoice',
+        'Port clearance valid for 24 hours only since the date of issued',
+        'For re-apply port clearance (if vessel cancel to depart and previous port clearance has been expired) will rise the cost of outward clearance',
+    ];
+
+    /** Cache data URI logo agar tidak membaca disk berulang dalam satu proses. */
+    private static ?string $logoUriCache = null;
 
     /**
      * Inisialisasi layanan PDF invoice.
@@ -65,6 +81,12 @@ final class InvoicePdf
      */
     public function fileName(Invoice $invoice): string
     {
+        if ($invoice->type === 'proforma') {
+            $suffix = $invoice->revision > 0 ? "-R{$invoice->revision}" : '';
+
+            return 'proforma-'.substr((string) $invoice->id, 0, 8).$suffix.'.pdf';
+        }
+
         return $invoice->display_number !== null
             ? str_replace(['/', '\\'], '-', $invoice->display_number).'.pdf'
             : 'invoice-draft-'.substr((string) $invoice->id, 0, 8).'.pdf';
@@ -94,8 +116,8 @@ final class InvoicePdf
      */
     public function data(Invoice $invoice): array
     {
-        // [Tahap 1] Muat relasi dasar dan tentukan sumber data (issue_snapshot vs live draft)
-        $invoice->loadMissing(['jobOrder', 'lines']);
+        // [Tahap 1] Muat relasi dasar (termasuk tanggal layanan item job sheet) & sumber snapshot
+        $invoice->loadMissing(['jobOrder', 'lines.item:id,service_date']);
         $snapshot = $invoice->issue_snapshot;
 
         if ($snapshot !== null) {
@@ -112,81 +134,132 @@ final class InvoicePdf
             $bank = $account === null ? null : InvoiceSnapshot::bank($account);
         }
 
-        // [Tahap 2] Tentukan penanda status dokumen (VOID / DRAFT / resmi) dan format view
+        // [Tahap 2] Hitung subtotal, potongan uang muka, total netto, terbilang, serta metadata AST
+        $isProforma = $invoice->type === 'proforma';
         $isVoid = $invoice->status === 'void';
         $isDraft = $invoice->status === 'draft';
+        $subtotal = Money::sum($invoice->lines->pluck('amount'));
+        $advance = (! $isProforma && $invoice->advance_deduction !== null) ? Money::of($invoice->advance_deduction) : BigDecimal::zero();
+        $netTotal = $subtotal->minus($advance);
+        $currency = $invoice->currency;
+        [$rows, $lineMeta] = $this->linesAndMeta($invoice);
 
         return [
+            'logo' => $this->logoDataUri(),
+            'isProforma' => $isProforma,
+            'docTitle' => $isProforma ? 'PROFORMA INVOICE' : 'INVOICE',
             'mark' => $isVoid ? 'VOID' : ($isDraft ? 'DRAFT' : null),
             'statusLine' => $isVoid ? 'VOID: '.$invoice->void_reason : ($isDraft ? 'Not issued' : null),
             'company' => array_filter($company, 'filled'),
-            'number' => $invoice->display_number ?? 'Draft',
-            'type' => self::TYPES[$invoice->type] ?? $invoice->type,
-            'revisionLine' => $invoice->revision > 0 ? "Revision {$invoice->revision} of {$invoice->invoice_number}" : null,
-            'date' => $this->date($invoice->invoice_date),
-            'dueDate' => $this->date($invoice->due_date),
+            'number' => $invoice->display_number ?? ($isProforma ? 'Proforma' : 'Draft'),
+            'revisionLine' => $invoice->revision > 0 && $invoice->invoice_number !== null ? "Revision {$invoice->revision} of {$invoice->invoice_number}" : null,
+            'date' => $this->ordinalDate($invoice->invoice_date),
+            'subject' => $job['subject'] ?? $job['vessel_name'] ?? null,
             'client' => $client,
-            'job' => [...$job, 'eta' => $this->date($job['eta'] ?? null), 'etd' => $this->date($job['etd'] ?? null)],
-            'lines' => $this->lines($invoice),
-            'currency' => $invoice->currency,
-            'total' => Money::display(Money::sum($invoice->lines->pluck('amount'))),
+            'lines' => $rows,
+            'lineMeta' => $lineMeta,
+            'currency' => $currency,
+            'subtotal' => Money::display($subtotal),
+            'advanceDeduction' => $advance->isPositive() ? Money::display($advance) : null,
+            'total' => Money::display($netTotal),
+            'totalWords' => Money::toWords($netTotal, $currency),
             'bank' => $bank,
+            'bankLocation' => $this->bankLocation($bank),
+            'bankCurrencyLabel' => self::CURRENCY_NAMES[$bank['currency'] ?? $currency] ?? ($bank['currency'] ?? $currency),
             'notes' => $invoice->notes,
+            'additionalInfo' => self::ADDITIONAL_INFO,
         ];
     }
 
     // ============================================================================
-    // 3. HELPER FORMAT BARIS & TANGGAL (PRIVATE HELPERS)
+    // 3. HELPER FORMAT BARIS, LOGO & TANGGAL (PRIVATE HELPERS)
     // ============================================================================
 
     /**
-     * Memformat baris invoice untuk cetakan PDF. Qty dan harga satuan hanya dicetak
-     * apabila hasil perkaliannya tepat sama dengan `amount` (menghindari kebingungan pada
-     * termin persen atau item cost-plus).
+     * Memformat baris invoice ke struktur 4 kolom resmi AST (`No | Date | Description | Amount`)
+     * serta menyusun metadata hierarki terpisah (`lineMeta`) agar baris utama tetap kompatibel.
      *
      * @param  Invoice  $invoice  Invoice target
-     * @return list<array{no: int, description: string, qty: ?string, unit_price: ?string, amount: string}> Baris PDF terformat
+     * @return array{0: list<array{no: int|string, date: string, description: string, amount: string}>, 1: list<array<string, mixed>>}
      */
-    private function lines(Invoice $invoice): array
+    private function linesAndMeta(Invoice $invoice): array
     {
         $rows = [];
+        $meta = [];
+        $seq = 0;
 
-        foreach ($invoice->lines->values() as $index => $line) {
-            $multiplies = $line->qty !== null && $line->unit_price !== null
-                && Money::of(BigDecimal::of((string) $line->qty)->multipliedBy((string) $line->unit_price))
-                    ->isEqualTo(Money::of($line->amount));
+        foreach ($invoice->lines->values() as $line) {
+            $kind = $line->line_kind ?? 'item';
+            $isUnnumbered = in_array($kind, ['group_header', 'note', 'sub_item', 'handling_fee'], true);
+            $serviceDate = $line->service_date ?? ($line->job_order_item_id !== null ? $line->item?->service_date : null);
 
             $rows[] = [
-                'no' => $index + 1,
+                'no' => $isUnnumbered ? '' : ++$seq,
+                'date' => $serviceDate !== null ? $serviceDate->format('d.m.Y') : '',
                 'description' => $line->description,
-                'qty' => $multiplies ? $this->quantity((string) $line->qty) : null,
-                'unit_price' => $multiplies ? Money::display((string) $line->unit_price) : null,
                 'amount' => Money::display($line->amount),
+            ];
+
+            $meta[] = [
+                'line_kind' => $kind,
+                'crew_name' => $line->crew_name,
+                'formula_text' => $line->formula_text,
+                'discount_pct' => $line->discount_pct,
             ];
         }
 
-        return $rows;
+        return [$rows, $meta];
     }
 
     /**
-     * Menghapus nol trailing di belakang koma pada kuantitas (`2.000` -> `2`, `1.500` -> `1.5`).
+     * Menggabungkan cabang dan negara bank secara bersih tanpa duplikasi teks.
      *
-     * @param  string  $qty  String angka kuantitas
-     * @return string Kuantitas ringkas
+     * @param  array<string, mixed>|null  $bank
      */
-    private function quantity(string $qty): string
+    private function bankLocation(?array $bank): ?string
     {
-        return str_contains($qty, '.') ? rtrim(rtrim($qty, '0'), '.') : $qty;
+        if ($bank === null) {
+            return null;
+        }
+
+        $branch = filled($bank['branch'] ?? null) ? trim((string) $bank['branch']) : null;
+        $location = filled($bank['location'] ?? null) ? trim((string) $bank['location']) : null;
+
+        if ($branch !== null && $location !== null) {
+            return str_contains(strtolower($branch), strtolower($location)) ? $branch : "{$branch}, {$location}";
+        }
+
+        return $branch ?? $location;
     }
 
     /**
-     * Memformat tanggal dokumen ke format `d M Y` atau `null` bila kosong.
+     * Memformat tanggal ke format ordinal Inggris bergaya dokumen AST (`14th Aug 2026`).
      *
      * @param  mixed  $value  Tanggal mentah
      * @return string|null Tanggal terformat atau `null`
      */
-    private function date(mixed $value): ?string
+    private function ordinalDate(mixed $value): ?string
     {
-        return blank($value) ? null : Carbon::parse($value)->format('d M Y');
+        return blank($value) ? null : Carbon::parse($value)->format('dS M Y');
+    }
+
+    /**
+     * Membaca berkas logo AST lokal sebagai base64 data URI agar kompatibel dengan DomPDF `isRemoteEnabled=false`.
+     */
+    private function logoDataUri(): ?string
+    {
+        if (self::$logoUriCache !== null) {
+            return self::$logoUriCache;
+        }
+
+        $path = public_path('images/ast-logo.png');
+
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $bytes = file_get_contents($path);
+
+        return $bytes === false ? null : (self::$logoUriCache = 'data:image/png;base64,'.base64_encode($bytes));
     }
 }

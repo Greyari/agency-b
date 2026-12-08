@@ -31,11 +31,11 @@ class DashboardController extends Controller
             'ongoing' => JobOrder::where('status', 'ongoing')->count(),
             'departedThisMonth' => JobOrder::where('status', 'departed')
                 ->whereMonth('etd', now()->month)->whereYear('etd', now()->year)->count(),
-            // Finance signal: departed job orders nobody has started to invoice. An invoice counts once it is not void and
-            // holds a line: an empty draft (or an emptied revision) is not work done.
+            // Finance signal: departed job orders nobody has started to invoice. Proformas are non-final estimations
+            // and an empty draft is not work done.
             'uninvoiced' => JobOrder::where('status', 'departed')
-                ->whereDoesntHave('invoices', fn ($q) => $q->where('status', '<>', 'void')->has('lines'))->count(),
-            'unpaidInvoices' => Invoice::where('status', 'sent')->count(),
+                ->whereDoesntHave('invoices', fn ($q) => $q->where('type', '<>', 'proforma')->where('status', '<>', 'void')->has('lines'))->count(),
+            'unpaidInvoices' => Invoice::where('type', '<>', 'proforma')->where('status', 'sent')->count(),
             'draftInvoices' => Invoice::where('status', 'draft')->has('lines')->count(),
         ]);
     }

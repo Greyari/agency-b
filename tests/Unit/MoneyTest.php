@@ -94,4 +94,29 @@ final class MoneyTest extends TestCase
         $this->assertSame('90.00', (string) Money::sum(['100.00', '-10.00']));
         $this->assertSame('19999999999999.98', (string) Money::sum(['9999999999999.99', '9999999999999.99']));
     }
+
+    /** @return array<string, array{0: mixed, 1: string, 2: string}> */
+    public static function wordsCases(): array
+    {
+        return [
+            'AST 0035 USD sample' => ['53739.72', 'USD', 'USD : Fifty three thousand seven hundred thirty nine dollar and seventy two cents only'],
+            'AST 0063 USD sample' => ['15354.05', 'USD', 'USD : Fifteen thousand three hundred fifty four dollar and five cents only'],
+            'AST 0376 IDR sample' => ['290640220.00', 'IDR', 'IDR : Two hundred ninety million six hundred forty thousand two hundred twenty rupiah'],
+            'whole USD without cents' => ['1200.00', 'USD', 'USD : One thousand two hundred dollar only'],
+            'single cent USD' => ['10.01', 'USD', 'USD : Ten dollar and one cent only'],
+            'SGD with cents' => ['4588.11', 'SGD', 'SGD : Four thousand five hundred eighty eight dollar and eleven cents only'],
+            'IDR with sen' => ['1500.50', 'IDR', 'IDR : One thousand five hundred rupiah and fifty sen only'],
+            'zero USD' => ['0', 'USD', 'USD : Zero dollar only'],
+            'zero IDR' => ['0', 'IDR', 'IDR : Zero rupiah'],
+            'zero dollars with cents' => ['0.75', 'USD', 'USD : Zero dollar and seventy five cents only'],
+            'negative value' => ['-25.40', 'USD', 'USD : Minus twenty five dollar and forty cents only'],
+            'trillions scale' => ['1000000000001.00', 'IDR', 'IDR : One trillion one rupiah'],
+        ];
+    }
+
+    #[DataProvider('wordsCases')]
+    public function test_to_words_formats_usd_sgd_and_idr_deterministically(mixed $amount, string $currency, string $expected): void
+    {
+        $this->assertSame($expected, Money::toWords($amount, $currency));
+    }
 }

@@ -55,7 +55,7 @@ class ExecutiveDashboardController extends Controller
     {
         $body = [
             'activeJobOrders' => JobOrder::whereIn('status', ['enquiry', 'ongoing'])->count(),
-            'unpaidInvoices' => Invoice::where('status', 'sent')->count(),
+            'unpaidInvoices' => Invoice::where('type', '<>', 'proforma')->where('status', 'sent')->count(),
         ];
 
         if ($this->canSeeCosts($request)) {

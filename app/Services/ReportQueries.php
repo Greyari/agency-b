@@ -37,6 +37,7 @@ final class ReportQueries
         return DB::table('invoice_lines')
             ->join('invoices', 'invoices.id', '=', 'invoice_lines.invoice_id')
             ->join('job_orders', 'job_orders.id', '=', 'invoices.job_order_id')
+            ->where('invoices.type', '<>', 'proforma')
             ->whereIn('invoices.status', Invoice::REVENUE_STATUSES)
             ->when($from, fn ($query, $value) => $query->whereDate('invoices.invoice_date', '>=', $value))
             ->when($to, fn ($query, $value) => $query->whereDate('invoices.invoice_date', '<=', $value))

@@ -44,6 +44,7 @@ return new class extends Migration
             $table->string('pricing_type');
             $table->string('unit')->nullable();
             $table->decimal('default_fee_pct', 5, 2)->nullable();
+            $table->json('formula_config')->nullable();
             $table->boolean('is_active')->default(true);
             $table->string('created_by')->nullable();
             $table->string('updated_by')->nullable();
@@ -59,6 +60,7 @@ return new class extends Migration
             $table->string('currency', 3);
             $table->decimal('unit_price', 15, 2)->nullable();
             $table->decimal('fee_pct', 5, 2)->nullable();
+            $table->decimal('discount_pct', 5, 2)->nullable();
             $table->date('valid_from');
             $table->date('valid_to')->nullable();
             $table->text('notes')->nullable();

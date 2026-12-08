@@ -1,0 +1,414 @@
+<?php
+
+namespace App\Services;
+
+use App\Enums\ServicePricingType;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
+
+/**
+ * ============================================================================
+ * Class MaritimeTariff
+ * ============================================================================
+ * Deskripsi: Sumber kebenaran tunggal untuk tabel tarif maritim resmi
+ *            (BP Batam Escort Tug 8-tier, VTS 3-band, Pilotage, Portdues, Lightdues)
+ *            serta kalkulator rumus `BigDecimal` dan pembentuk teks rumus (`formula_text`)
+ *            pada job sheet dan modul General Quotation.
+ *
+ * RUMUS MARITIM (TANPA FLOAT):
+ * 1. `gt_block_rate`    : `GT * rate_per_gt * ceil(max(1, days - dock_days_excluded) / period_days)`
+ * 2. `fixed_plus_gt_min`: `max(min_per_trip, fixed_fee + var_rate * GT) * trips`
+ * 3. `tiered_gt_flat`   : `tier_rate(GT, trade_type) * qty` (konversi FX bila beda mata uang)
+ * 4. `tiered_gt_hourly` : `(fixed_idr + var_idr * GT) * max(min_hours * ways, hours) * tug_count / fx`
+ * ============================================================================
+ */
+final class MaritimeTariff
+{
+    // ============================================================================
+    // 1. TABEL TARIF RESMI BP BATAM & VTS (OFFICIAL TARIFF TABLES)
+    // ============================================================================
+
+    /**
+     * Tabel resmi 8 tingkat tarif Escort / Assist Tug BP Batam (satuan IDR/jam).
+     * Sumber: General Quotation PT. Awak Samudera Transportasi (20 June 2025).
+     *
+     * @var list<array{min_gt: int, max_gt: int|null, label: string, foreign_fixed: string, foreign_var: string, domestic_fixed: string, domestic_var: string}>
+     */
+    public const ESCORT_TUG_TIERS = [
+        ['min_gt' => 0, 'max_gt' => 3500, 'label' => '0 – 3,500 GT', 'foreign_fixed' => '3062400', 'foreign_var' => '120', 'domestic_fixed' => '481500', 'domestic_var' => '10'],
+        ['min_gt' => 3501, 'max_gt' => 8000, 'label' => '3,501 – 8,000 GT', 'foreign_fixed' => '7431600', 'foreign_var' => '120', 'domestic_fixed' => '750000', 'domestic_var' => '10'],
+        ['min_gt' => 8001, 'max_gt' => 14000, 'label' => '8,001 – 14,000 GT', 'foreign_fixed' => '11233200', 'foreign_var' => '120', 'domestic_fixed' => '1166000', 'domestic_var' => '10'],
+        ['min_gt' => 14001, 'max_gt' => 18000, 'label' => '14,001 – 18,000 GT', 'foreign_fixed' => '14902800', 'foreign_var' => '120', 'domestic_fixed' => '1577500', 'domestic_var' => '10'],
+        ['min_gt' => 18001, 'max_gt' => 26000, 'label' => '18,001 – 26,000 GT', 'foreign_fixed' => '23047200', 'foreign_var' => '120', 'domestic_fixed' => '2333000', 'domestic_var' => '10'],
+        ['min_gt' => 26001, 'max_gt' => 40000, 'label' => '26,001 – 40,000 GT', 'foreign_fixed' => '24486000', 'foreign_var' => '120', 'domestic_fixed' => '2660500', 'domestic_var' => '10'],
+        ['min_gt' => 40001, 'max_gt' => 75000, 'label' => '40,001 – 75,000 GT', 'foreign_fixed' => '25786400', 'foreign_var' => '120', 'domestic_fixed' => '3031000', 'domestic_var' => '10'],
+        ['min_gt' => 75001, 'max_gt' => null, 'label' => '> 75,000 GT', 'foreign_fixed' => '30927600', 'foreign_var' => '120', 'domestic_fixed' => '3616500', 'domestic_var' => '10'],
+    ];
+
+    /**
+     * Tabel 3 tingkat tarif VTS (Vessel Traffic Service) Batam per call/trip.
+     *
+     * @var list<array{min_gt: int, max_gt: int|null, label: string, foreign_rate: string, domestic_rate: string}>
+     */
+    public const VTS_TIERS = [
+        ['min_gt' => 300, 'max_gt' => 3500, 'label' => '300 – 3,500 GT', 'foreign_rate' => '45.00', 'domestic_rate' => '150000.00'],
+        ['min_gt' => 3501, 'max_gt' => 10000, 'label' => '3,501 – 10,000 GT', 'foreign_rate' => '60.00', 'domestic_rate' => '200000.00'],
+        ['min_gt' => 10001, 'max_gt' => null, 'label' => '> 10,000 GT', 'foreign_rate' => '75.00', 'domestic_rate' => '250000.00'],
+    ];
+
+    // ============================================================================
+    // 2. DISPATCH PERHITUNGAN RUMUS MARITIM (PUBLIC API)
+    // ============================================================================
+
+    /**
+     * Menghitung nominal tagihan dan teks penjelasan rumus untuk 4 tipe tarif maritim.
+     *
+     * @param  ServicePricingType  $type  Tipe tarif maritim
+     * @param  array<string, mixed>  $context  Konteks item (`currency`, `gt`, `trade_type`, `qty`, `unit_price`, `discount_pct`, `dock_days_excluded`, `exchange_rate`, `config`, `params`)
+     * @return array{billing_amount: string|null, formula_text: string|null} Hasil perhitungan & teks rumus
+     */
+    public function calculate(ServicePricingType $type, array $context): array
+    {
+        return match ($type) {
+            ServicePricingType::GtBlockRate => $this->gtBlockRate($context),
+            ServicePricingType::FixedPlusGtMin => $this->fixedPlusGtMin($context),
+            ServicePricingType::TieredGtFlat => $this->tieredGtFlat($context),
+            ServicePricingType::TieredGtHourly => $this->tieredGtHourly($context),
+            default => ['billing_amount' => null, 'formula_text' => null],
+        };
+    }
+
+    // ============================================================================
+    // 3. IMPLEMENTASI EMPAT RUMUS TARIF MARITIM (FORMULA ENGINES)
+    // ============================================================================
+
+    /**
+     * Rumus `gt_block_rate`: Portdues (per 10 hari, mendukung `dock_days_excluded`) dan Lightdues (per 30 hari).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{billing_amount: string|null, formula_text: string|null}
+     */
+    private function gtBlockRate(array $ctx): array
+    {
+        $config = $ctx['config'] ?? [];
+        $params = $ctx['params'] ?? [];
+        $gt = $this->decimalOrNull($params['gt'] ?? $ctx['gt'] ?? null);
+        $rate = $this->decimalOrNull($params['rate_per_gt'] ?? $config['rate_per_gt'] ?? $ctx['unit_price'] ?? null);
+
+        if ($gt === null || $rate === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $periodDays = max(1, (int) ($params['period_days'] ?? $config['period_days'] ?? 10));
+        $dockExcluded = max(0, (int) ($ctx['dock_days_excluded'] ?? $params['dock_days_excluded'] ?? 0));
+        $currency = (string) ($ctx['currency'] ?? 'USD');
+
+        if (isset($params['days']) && is_numeric($params['days'])) {
+            $rawDays = max(1, (int) ceil((float) $params['days']));
+            $billableDays = max(1, $rawDays - $dockExcluded);
+            $periods = (string) max(1, (int) ceil($billableDays / $periodDays));
+        } elseif (isset($params['periods']) && is_numeric($params['periods'])) {
+            $periods = (string) $params['periods'];
+        } else {
+            $periods = (string) ($ctx['qty'] ?? '1');
+        }
+
+        $raw = $gt->multipliedBy($rate)->multipliedBy($periods);
+        $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
+        $amount = $this->finalize($raw, $discountPct);
+
+        $formula = sprintf(
+            '%s GT x %s %s x %s period (%dd)%s%s',
+            $this->fmtNumber($gt),
+            $currency,
+            $this->trimDecimals((string) $rate, 3),
+            $this->trimDecimals($periods, 3),
+            $periodDays,
+            $dockExcluded > 0 ? " (excl. {$dockExcluded} dock days)" : '',
+            $this->discountSuffix($discountPct),
+        );
+
+        return ['billing_amount' => $amount, 'formula_text' => $formula];
+    }
+
+    /**
+     * Rumus `fixed_plus_gt_min`: Pilotage (`max(min_per_trip, fixed_fee + var_rate * GT) * trips`).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{billing_amount: string|null, formula_text: string|null}
+     */
+    private function fixedPlusGtMin(array $ctx): array
+    {
+        $config = $ctx['config'] ?? [];
+        $params = $ctx['params'] ?? [];
+        $gt = $this->decimalOrNull($params['gt'] ?? $ctx['gt'] ?? null);
+
+        if ($gt === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $currency = (string) ($ctx['currency'] ?? 'USD');
+        $fixed = $this->decimalOrNull($params['fixed_fee'] ?? $config['fixed_fee'] ?? '227.00') ?? BigDecimal::zero();
+        $var = $this->decimalOrNull($params['var_rate'] ?? $config['var_rate'] ?? $ctx['unit_price'] ?? '0.045') ?? BigDecimal::zero();
+        $minTrip = $this->decimalOrNull($params['min_per_trip'] ?? $config['min_per_trip'] ?? '520.00') ?? BigDecimal::zero();
+        $trips = $this->decimalOrNull($params['trips'] ?? $ctx['qty'] ?? '1') ?? BigDecimal::one();
+
+        $calculatedPerTrip = $fixed->plus($var->multipliedBy($gt));
+        $usedMin = $minTrip->isGreaterThan($calculatedPerTrip);
+        $effectivePerTrip = $usedMin ? $minTrip : $calculatedPerTrip;
+
+        $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
+        $amount = $this->finalize($effectivePerTrip->multipliedBy($trips), $discountPct);
+
+        $formula = $usedMin
+            ? sprintf(
+                '(%s %s + %s x %s GT -> Min %s %s/trip) x %s trip%s',
+                $currency,
+                $this->fmtMoney($fixed),
+                $this->trimDecimals((string) $var, 4),
+                $this->fmtNumber($gt),
+                $currency,
+                $this->fmtMoney($minTrip),
+                $this->trimDecimals((string) $trips, 3),
+                $this->discountSuffix($discountPct),
+            )
+            : sprintf(
+                '(%s %s + %s x %s GT) x %s trip%s',
+                $currency,
+                $this->fmtMoney($fixed),
+                $this->trimDecimals((string) $var, 4),
+                $this->fmtNumber($gt),
+                $this->trimDecimals((string) $trips, 3),
+                $this->discountSuffix($discountPct),
+            );
+
+        return ['billing_amount' => $amount, 'formula_text' => $formula];
+    }
+
+    /**
+     * Rumus `tiered_gt_flat`: VTS Fee 3 band (`foreign` USD atau `domestic` IDR -> konversi FX bila perlu).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{billing_amount: string|null, formula_text: string|null}
+     */
+    private function tieredGtFlat(array $ctx): array
+    {
+        $config = $ctx['config'] ?? [];
+        $params = $ctx['params'] ?? [];
+        $gt = $this->decimalOrNull($params['gt'] ?? $ctx['gt'] ?? null);
+
+        if ($gt === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $trade = ($params['trade_type'] ?? $ctx['trade_type'] ?? 'foreign') === 'domestic' ? 'domestic' : 'foreign';
+        $tiers = is_array($config['tiers'] ?? null) && $config['tiers'] !== [] ? $config['tiers'] : self::VTS_TIERS;
+        $tier = $this->pickTier($tiers, $gt);
+
+        if ($tier === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $rawRate = $params['rate'] ?? ($trade === 'domestic'
+            ? ($tier['domestic_rate'] ?? $tier['rate'] ?? $tier['foreign_rate'] ?? null)
+            : ($tier['foreign_rate'] ?? $tier['rate'] ?? null));
+        $rate = $this->decimalOrNull($rawRate);
+
+        if ($rate === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $tariffCurrency = (string) ($config['tariff_currency'] ?? ($trade === 'domestic' && isset($tier['domestic_rate']) ? 'IDR' : 'USD'));
+        $currency = (string) ($ctx['currency'] ?? 'USD');
+        $qty = $this->decimalOrNull($ctx['qty'] ?? '1') ?? BigDecimal::one();
+        $total = $rate->multipliedBy($qty);
+        $fx = null;
+
+        if ($tariffCurrency !== $currency) {
+            $fx = $this->decimalOrNull($params['exchange_rate'] ?? $ctx['exchange_rate'] ?? $config['exchange_rate'] ?? null);
+
+            if ($fx === null || ! $fx->isPositive()) {
+                return ['billing_amount' => null, 'formula_text' => null];
+            }
+
+            $total = $total->dividedBy($fx, 6, RoundingMode::HalfUp);
+        }
+
+        $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
+        $amount = $this->finalize($total, $discountPct);
+        $tierLabel = (string) ($tier['label'] ?? '');
+        $fxPart = $fx !== null ? ' / '.$this->fmtNumber($fx) : '';
+
+        $formula = sprintf(
+            '%s GT (%s, %s): %s %s x %s%s%s',
+            $this->fmtNumber($gt),
+            $tierLabel,
+            ucfirst($trade),
+            $tariffCurrency,
+            $this->fmtMoney($rate),
+            $this->trimDecimals((string) $qty, 3),
+            $fxPart,
+            $this->discountSuffix($discountPct),
+        );
+
+        return ['billing_amount' => $amount, 'formula_text' => $formula];
+    }
+
+    /**
+     * Rumus `tiered_gt_hourly`: Escort / Assist Tug BP Batam 8-tier (min `2.17 hrs/way`, IDR -> konversi FX).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{billing_amount: string|null, formula_text: string|null}
+     */
+    private function tieredGtHourly(array $ctx): array
+    {
+        $config = $ctx['config'] ?? [];
+        $params = $ctx['params'] ?? [];
+        $gt = $this->decimalOrNull($params['gt'] ?? $ctx['gt'] ?? null);
+
+        if ($gt === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $trade = ($params['trade_type'] ?? $ctx['trade_type'] ?? 'foreign') === 'domestic' ? 'domestic' : 'foreign';
+        $tiers = is_array($config['tiers'] ?? null) && $config['tiers'] !== [] ? $config['tiers'] : self::ESCORT_TUG_TIERS;
+        $tier = $this->pickTier($tiers, $gt);
+
+        if ($tier === null) {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $fixed = $this->decimalOrNull($trade === 'domestic' ? ($tier['domestic_fixed'] ?? '0') : ($tier['foreign_fixed'] ?? '0')) ?? BigDecimal::zero();
+        $var = $this->decimalOrNull($trade === 'domestic' ? ($tier['domestic_var'] ?? '0') : ($tier['foreign_var'] ?? '0')) ?? BigDecimal::zero();
+        $ways = $this->decimalOrNull($params['ways'] ?? $config['default_ways'] ?? '1') ?? BigDecimal::one();
+        $tugCount = $this->decimalOrNull($params['tug_count'] ?? '1') ?? BigDecimal::one();
+        $minPerWay = $this->decimalOrNull($params['min_hours_per_way'] ?? $config['min_hours_per_way'] ?? '2.17') ?? BigDecimal::of('2.17');
+
+        $minHours = $minPerWay->multipliedBy($ways);
+        $actualHours = $this->decimalOrNull($params['hours'] ?? $ctx['qty'] ?? (string) $minHours) ?? $minHours;
+        $billableHours = $actualHours->isLessThan($minHours) ? $minHours : $actualHours;
+
+        $hourlyIdr = $fixed->plus($var->multipliedBy($gt));
+        $total = $hourlyIdr->multipliedBy($billableHours)->multipliedBy($tugCount);
+
+        $tariffCurrency = (string) ($config['tariff_currency'] ?? 'IDR');
+        $currency = (string) ($ctx['currency'] ?? 'USD');
+        $fx = null;
+
+        if ($tariffCurrency !== $currency) {
+            $fx = $this->decimalOrNull($params['exchange_rate'] ?? $ctx['exchange_rate'] ?? $config['exchange_rate'] ?? null);
+
+            if ($fx === null || ! $fx->isPositive()) {
+                return ['billing_amount' => null, 'formula_text' => null];
+            }
+
+            $total = $total->dividedBy($fx, 6, RoundingMode::HalfUp);
+        }
+
+        $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
+        $amount = $this->finalize($total, $discountPct);
+
+        $formula = sprintf(
+            '(%s %s + %s x %s GT) x %s hrs%s%s%s',
+            $tariffCurrency,
+            $this->fmtNumber($fixed),
+            $this->trimDecimals((string) $var, 2),
+            $this->fmtNumber($gt),
+            $this->trimDecimals((string) $billableHours, 2),
+            $tugCount->isGreaterThan(1) ? ' x '.$this->trimDecimals((string) $tugCount, 0).' tugs' : '',
+            $fx !== null ? ' / '.$this->fmtNumber($fx) : '',
+            $this->discountSuffix($discountPct),
+        );
+
+        return ['billing_amount' => $amount, 'formula_text' => $formula];
+    }
+
+    // ============================================================================
+    // 4. HELPER BAND TARIF, DISKON & PEMFORMATAN TEKS (PRIVATE HELPERS)
+    // ============================================================================
+
+    /**
+     * Memilih band tarif pertama yang `max_gt`-nya mencakup `$gt`.
+     *
+     * @param  array<int, array<string, mixed>>  $tiers
+     * @return array<string, mixed>|null
+     */
+    private function pickTier(array $tiers, BigDecimal $gt): ?array
+    {
+        foreach ($tiers as $tier) {
+            $max = $tier['max_gt'] ?? null;
+
+            if ($max === null || $gt->isLessThanOrEqualTo((string) $max)) {
+                return $tier;
+            }
+        }
+
+        return $tiers[array_key_last($tiers)] ?? null;
+    }
+
+    /**
+     * Menerapkan diskon persentase (bila > 0) lalu membulatkan ke skala 2 `HalfUp`.
+     */
+    private function finalize(BigDecimal $raw, ?BigDecimal $discountPct): string
+    {
+        $net = ($discountPct !== null && $discountPct->isPositive())
+            ? $raw->multipliedBy(BigDecimal::one()->minus($discountPct->dividedByExact(100)))
+            : $raw;
+
+        return (string) $net->toScale(2, RoundingMode::HalfUp);
+    }
+
+    private function decimalOrNull(mixed $value): ?BigDecimal
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return BigDecimal::of((string) $value);
+    }
+
+    private function discountSuffix(?BigDecimal $discountPct): string
+    {
+        if ($discountPct === null || ! $discountPct->isPositive()) {
+            return '';
+        }
+
+        return ' (after disc. '.$this->trimDecimals((string) $discountPct, 2).'%)';
+    }
+
+    private function fmtMoney(BigDecimal $value): string
+    {
+        return number_format((float) (string) $value->toScale(2, RoundingMode::HalfUp), 2, '.', ',');
+    }
+
+    private function fmtNumber(BigDecimal $value): string
+    {
+        $scale0 = $value->toScale(2, RoundingMode::HalfUp);
+        $raw = (string) $scale0;
+
+        if (str_ends_with($raw, '.00')) {
+            return number_format((float) $raw, 0, '.', ',');
+        }
+
+        return $this->trimDecimals(number_format((float) $raw, 2, '.', ','), 2);
+    }
+
+    private function trimDecimals(string $value, int $maxScale): string
+    {
+        if (! str_contains($value, '.')) {
+            return $value;
+        }
+
+        $rounded = (string) BigDecimal::of(str_replace(',', '', $value))->toScale($maxScale, RoundingMode::HalfUp);
+
+        if (str_contains($value, ',')) {
+            $parts = explode('.', $rounded);
+            $int = number_format((int) $parts[0]);
+            $dec = isset($parts[1]) ? rtrim($parts[1], '0') : '';
+
+            return $dec === '' ? $int : "{$int}.{$dec}";
+        }
+
+        return rtrim(rtrim($rounded, '0'), '.');
+    }
+}

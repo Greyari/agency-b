@@ -41,6 +41,7 @@ return new class extends Migration
             $table->string('account_number', 64);
             $table->string('swift_code', 34)->nullable();
             $table->string('branch')->nullable();
+            $table->string('location', 120)->default('Indonesia');
             $table->boolean('is_default')->default(false);
             $table->boolean('is_active')->default(true);
             $table->timestamps();
@@ -58,6 +59,8 @@ return new class extends Migration
             $table->string('invoice_number')->nullable();
             $table->unsignedInteger('revision')->default(0);
             $table->uuid('revises_invoice_id')->nullable()->unique();
+            $table->uuid('less_proforma_id')->nullable()->index();
+            $table->decimal('advance_deduction', 15, 2)->nullable();
             $table->string('currency', 3);
             $table->date('invoice_date')->nullable()->index();
             $table->date('due_date')->nullable();
@@ -80,23 +83,36 @@ return new class extends Migration
         // Self-FK ditambahkan setelah CREATE TABLE karena PostgreSQL menambahkan PK UUID setelah tabel dibuat
         Schema::table('invoices', function (Blueprint $table) {
             $table->foreign('revises_invoice_id')->references('id')->on('invoices')->restrictOnDelete();
+            $table->foreign('less_proforma_id')->references('id')->on('invoices')->nullOnDelete();
         });
 
-        // [Tahap 3] Tabel baris faktur (terhubung ke item lembar kerja atau baris diskon bernilai NULL)
+        // [Tahap 3] Tabel baris faktur (terhubung ke item lembar kerja, baris handling fee, atau diskon bernilai NULL)
         Schema::create('invoice_lines', function (Blueprint $table) {
             $table->uuid('id')->primary();
             $table->foreignUuid('invoice_id')->index()->constrained('invoices')->cascadeOnDelete();
             $table->foreignUuid('job_order_item_id')->nullable()->index()->constrained('job_order_items')->restrictOnDelete();
+            $table->uuid('parent_line_id')->nullable()->index();
+            $table->string('line_kind', 24)->default('item');
+            $table->date('service_date')->nullable();
+            $table->string('crew_name', 120)->nullable();
             $table->text('description');
+            $table->text('formula_text')->nullable();
             $table->decimal('qty', 12, 3)->nullable();
             $table->decimal('unit_price', 15, 2)->nullable();
+            $table->decimal('discount_pct', 5, 2)->nullable();
             $table->decimal('amount', 15, 2);
             $table->foreignUuid('category_id')->nullable()->index()->constrained('invoice_line_categories')->restrictOnDelete();
             $table->unsignedInteger('sort_order')->default(0);
             $table->timestamps();
 
-            // Baris diskon memiliki job_order_item_id NULL sehingga diperbolehkan lebih dari satu per faktur
-            $table->unique(['invoice_id', 'job_order_item_id']);
+            // Satu item dapat menghasilkan baris biaya (`item`) dan baris handling terpisah (`handling_fee`),
+            // sedangkan baris diskon/header/catatan memiliki job_order_item_id NULL sehingga bebas berulang.
+            $table->unique(['invoice_id', 'job_order_item_id', 'line_kind']);
+        });
+
+        // Self-FK parent_line_id ditambahkan setelah CREATE TABLE demi kompatibilitas PostgreSQL
+        Schema::table('invoice_lines', function (Blueprint $table) {
+            $table->foreign('parent_line_id')->references('id')->on('invoice_lines')->cascadeOnDelete();
         });
     }
 
@@ -109,7 +125,17 @@ return new class extends Migration
      */
     public function down(): void
     {
+        if (Schema::hasTable('invoice_lines')) {
+            DB::table('invoice_lines')->whereNotNull('parent_line_id')->update(['parent_line_id' => null]);
+        }
         Schema::dropIfExists('invoice_lines');
+
+        if (Schema::hasTable('invoices')) {
+            DB::table('invoices')
+                ->whereNotNull('revises_invoice_id')
+                ->orWhereNotNull('less_proforma_id')
+                ->update(['revises_invoice_id' => null, 'less_proforma_id' => null]);
+        }
         Schema::dropIfExists('invoices');
 
         DB::statement('DROP INDEX IF EXISTS bank_accounts_one_default_per_currency');

@@ -120,6 +120,9 @@ class RoleAccessMatrixTest extends TestCase
         ['PUT', 'service-item-prices/{price}', self::FINANCE],
         ['DELETE', 'service-item-prices/{price}', self::FINANCE],
 
+        ['GET', 'quotation/preview', self::ALL],
+        ['GET', 'quotation/pdf', self::ALL],
+
         ['GET', 'audit/logs', self::ADMIN],
         ['GET', 'audit/events', self::ADMIN],
         ['POST', 'audit/exports', self::ADMIN],

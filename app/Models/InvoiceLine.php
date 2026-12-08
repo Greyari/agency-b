@@ -3,8 +3,10 @@
 namespace App\Models;
 
 use App\Support\Audit;
+use App\Support\Money;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -32,8 +34,15 @@ class InvoiceLine extends BaseModel
     // 1. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
     // ============================================================================
 
+    /** Daftar jenis baris hierarkis yang valid pada `invoice_lines.line_kind`. */
+    public const KINDS = ['group_header', 'item', 'sub_item', 'handling_fee', 'note', 'discount'];
+
     /** @var list<string> */
-    protected $fillable = ['invoice_id', 'job_order_item_id', 'description', 'qty', 'unit_price', 'amount', 'category_id', 'sort_order'];
+    protected $fillable = [
+        'invoice_id', 'job_order_item_id', 'parent_line_id', 'line_kind', 'service_date',
+        'crew_name', 'formula_text', 'discount_pct', 'description', 'qty', 'unit_price',
+        'amount', 'category_id', 'sort_order',
+    ];
 
     /** @var list<string> */
     protected $appends = ['is_discount'];
@@ -45,7 +54,14 @@ class InvoiceLine extends BaseModel
      */
     protected function casts(): array
     {
-        return ['qty' => 'decimal:3', 'unit_price' => 'decimal:2', 'amount' => 'decimal:2', 'sort_order' => 'integer'];
+        return [
+            'service_date' => 'date:Y-m-d',
+            'qty' => 'decimal:3',
+            'unit_price' => 'decimal:2',
+            'amount' => 'decimal:2',
+            'discount_pct' => 'decimal:2',
+            'sort_order' => 'integer',
+        ];
     }
 
     /**
@@ -56,7 +72,11 @@ class InvoiceLine extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['invoice_id', 'job_order_item_id', 'description', 'qty', 'unit_price', 'amount', 'category_id', 'sort_order'])
+            ->logOnly([
+                'invoice_id', 'job_order_item_id', 'parent_line_id', 'line_kind', 'service_date',
+                'crew_name', 'formula_text', 'discount_pct', 'description', 'qty', 'unit_price',
+                'amount', 'category_id', 'sort_order',
+            ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)
@@ -74,7 +94,37 @@ class InvoiceLine extends BaseModel
      */
     protected function isDiscount(): Attribute
     {
-        return Attribute::get(fn (): bool => $this->job_order_item_id === null);
+        return Attribute::get(function (): bool {
+            if ($this->line_kind === 'discount') {
+                return true;
+            }
+
+            if (in_array($this->line_kind, ['group_header', 'note'], true)) {
+                return false;
+            }
+
+            return $this->job_order_item_id === null || Money::of($this->amount ?? 0)->isNegative();
+        });
+    }
+
+    /**
+     * Baris induk (untuk `sub_item` atau `handling_fee`).
+     *
+     * @return BelongsTo<self, $this>
+     */
+    public function parentLine(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'parent_line_id');
+    }
+
+    /**
+     * Daftar anak baris yang terikat ke baris ini.
+     *
+     * @return HasMany<self, $this>
+     */
+    public function childLines(): HasMany
+    {
+        return $this->hasMany(self::class, 'parent_line_id')->orderBy('sort_order')->orderBy('id');
     }
 
     /**

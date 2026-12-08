@@ -36,9 +36,21 @@ class JobOrder extends BaseModel
     /** Daftar status siklus hidup job order yang valid. */
     public const STATUSES = ['enquiry', 'ongoing', 'departed', 'lost'];
 
+    /** Daftar jenis pergerakan kunjungan kapal yang valid. */
+    public const CALL_TYPES = ['in', 'out', 'in_out', 'shifting'];
+
+    /** Label human-readable jenis kunjungan untuk penyusunan `subject` PDF. */
+    private const CALL_TYPE_LABELS = [
+        'in' => 'In',
+        'out' => 'Out',
+        'in_out' => 'In & Out',
+        'shifting' => 'Shifting',
+    ];
+
     /** @var list<string> */
     protected $fillable = [
-        'agency_vessel_id', 'vessel_name', 'owner_id', 'owner_name', 'status', 'eta', 'etd', 'ata', 'atd',
+        'agency_vessel_id', 'vessel_name', 'secondary_vessel_id', 'secondary_vessel_name',
+        'call_type', 'subject', 'owner_id', 'owner_name', 'status', 'eta', 'etd', 'ata', 'atd',
         'location', 'superintendent', 'notes', 'marketing_pic_id', 'ops_pic_id', 'currency',
     ];
 
@@ -65,7 +77,12 @@ class JobOrder extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['jo_number', 'vessel_name', 'owner_id', 'owner_name', 'status', 'eta', 'etd', 'location', 'superintendent', 'pic_internal', 'notes', 'marketing_pic_id', 'ops_pic_id', 'currency', 'ata', 'atd'])
+            ->logOnly([
+                'jo_number', 'vessel_name', 'secondary_vessel_id', 'secondary_vessel_name',
+                'call_type', 'subject', 'owner_id', 'owner_name', 'status', 'eta', 'etd',
+                'location', 'superintendent', 'pic_internal', 'notes', 'marketing_pic_id',
+                'ops_pic_id', 'currency', 'ata', 'atd',
+            ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)
@@ -116,6 +133,39 @@ class JobOrder extends BaseModel
     public function vessel(): BelongsTo
     {
         return $this->belongsTo(AgencyVessel::class, 'agency_vessel_id');
+    }
+
+    /**
+     * Kapal kedua / tongkang (towed barge) pada kombinasi tug + barge.
+     *
+     * @return BelongsTo<AgencyVessel, $this>
+     */
+    public function secondaryVessel(): BelongsTo
+    {
+        return $this->belongsTo(AgencyVessel::class, 'secondary_vessel_id');
+    }
+
+    /**
+     * Menyusun teks `subject` standar dari nama kapal utama, tongkang, dan tipe call.
+     *
+     * @param  string|null  $vesselName  Nama kapal utama
+     * @param  string|null  $secondaryVesselName  Nama tongkang/kapal kedua opsional
+     * @param  string|null  $callType  Jenis call (`in`, `out`, `in_out`, `shifting`)
+     * @return string|null Subjek terkomposisi atau `null` bila nama kapal kosong
+     */
+    public static function composeSubject(?string $vesselName, ?string $secondaryVesselName = null, ?string $callType = null): ?string
+    {
+        $primary = trim((string) $vesselName);
+
+        if ($primary === '') {
+            return null;
+        }
+
+        $secondary = filled($secondaryVesselName) ? trim((string) $secondaryVesselName) : null;
+        $base = $secondary !== null ? "{$primary} / {$secondary}" : $primary;
+        $label = $callType !== null ? (self::CALL_TYPE_LABELS[$callType] ?? null) : null;
+
+        return $label !== null ? "{$base} ({$label})" : $base;
     }
 
     /**

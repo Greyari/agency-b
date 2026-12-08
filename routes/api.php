@@ -39,6 +39,7 @@ use App\Http\Controllers\Api\JobOrderController;
 use App\Http\Controllers\Api\JobOrderItemAttachmentController;
 use App\Http\Controllers\Api\JobOrderItemController;
 use App\Http\Controllers\Api\PermissionController;
+use App\Http\Controllers\Api\QuotationController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\ServiceItemController;
 use App\Http\Controllers\Api\ServiceItemPriceController;
@@ -183,6 +184,10 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::get('service-items/{item}/price-quote', [ServiceItemController::class, 'priceQuote'])->whereUuid('item');
         Route::put('service-item-prices/{price}', [ServiceItemPriceController::class, 'update'])->whereUuid('price')->middleware('can_do:catalog.manage');
         Route::delete('service-item-prices/{price}', [ServiceItemPriceController::class, 'destroy'])->whereUuid('price')->middleware('can_do:catalog.manage');
+
+        /* ── General quotation (live catalog + BP Batam tariff schedule) ──── */
+        Route::get('quotation/preview', [QuotationController::class, 'preview']);
+        Route::get('quotation/pdf', [QuotationController::class, 'pdf']);
 
         /* ── Audit trail (read-only: no route updates or deletes a row) ───── */
         Route::middleware('can_do:audit.view')->prefix('audit')->group(function () {

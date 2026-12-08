@@ -168,10 +168,16 @@ class ClientController extends Controller
             'contact_phone' => $blank($request->input('contactPhone')),
         ]);
 
-        // B3 billing defaults. Partial: a form that does not send them (an older SPA bundle) keeps them.
-        foreach (['defaultCurrency' => 'default_currency', 'paymentTermsDays' => 'payment_terms_days'] as $key => $column) {
+        // B3/AST extended defaults. Partial: a form that does not send them keeps existing values.
+        foreach ([
+            'fax' => 'fax',
+            'website' => 'website',
+            'defaultCurrency' => 'default_currency',
+            'paymentTermsDays' => 'payment_terms_days',
+            'defaultDiscountPct' => 'default_discount_pct',
+        ] as $key => $column) {
             if (array_key_exists($key, $request->all())) {
-                $request->merge([$column => $request->input($key) === '' ? null : $request->input($key)]);
+                $request->merge([$column => $blank($request->input($key))]);
             }
         }
 
@@ -182,8 +188,11 @@ class ClientController extends Controller
             'contact_name' => ['nullable', 'string', 'max:255'],
             'contact_email' => ['nullable', 'email', 'max:255'],
             'contact_phone' => ['nullable', 'string', 'max:50'],
+            'fax' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'website' => ['sometimes', 'nullable', 'string', 'max:255'],
             'default_currency' => ['sometimes', 'required', Rule::in(Invoice::CURRENCIES)],
             'payment_terms_days' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:365'],
+            'default_discount_pct' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
             'isActive' => ['nullable', 'boolean'],
         ]);
 

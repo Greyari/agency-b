@@ -39,16 +39,23 @@ final class CompanyProfileTest extends TestCase
         return app(CompanyProfile::class)->get();
     }
 
-    public function test_an_empty_profile_has_all_five_keys_set_to_null(): void
+    public function test_an_empty_profile_has_all_keys_set_to_null(): void
     {
         $this->getJson('/api/v1/settings/company-profile')->assertOk()->assertExactJson([
-            'data' => ['name' => null, 'address' => null, 'npwp' => null, 'phone' => null, 'email' => null],
+            'data' => [
+                'name' => null, 'address' => null, 'npwp' => null, 'phone' => null,
+                'email' => null, 'tagline' => null, 'fax' => null, 'website' => null,
+            ],
         ]);
     }
 
     public function test_a_put_answers_the_new_profile_and_a_get_reads_it_back(): void
     {
-        $full = ['name' => 'PT. AST', 'address' => 'Jl. Raya 1, Batam', 'npwp' => '01.234.567.8-901.000', 'phone' => '+62 778 123', 'email' => 'finance@ast.test'];
+        $full = [
+            'name' => 'PT. AST', 'address' => 'Jl. Raya 1, Batam', 'npwp' => '01.234.567.8-901.000',
+            'phone' => '+62 778 123', 'email' => 'finance@ast.test',
+            'tagline' => 'Marine Transport, Vessel Charter', 'fax' => '+62 778 456', 'website' => 'www.awak.co.id',
+        ];
 
         $this->putProfile($full)->assertOk()->assertExactJson(['data' => $full]);
         $this->getJson('/api/v1/settings/company-profile')->assertOk()->assertExactJson(['data' => $full]);
@@ -56,10 +63,11 @@ final class CompanyProfileTest extends TestCase
 
     public function test_a_partial_put_keeps_the_other_fields(): void
     {
-        $this->putProfile(['name' => 'PT. AST', 'phone' => '123'])->assertOk();
+        $this->putProfile(['name' => 'PT. AST', 'phone' => '123', 'tagline' => 'Agency'])->assertOk();
 
         $this->putProfile(['address' => 'Batam'])->assertOk()->assertExactJson(['data' => [
-            'name' => 'PT. AST', 'address' => 'Batam', 'npwp' => null, 'phone' => '123', 'email' => null,
+            'name' => 'PT. AST', 'address' => 'Batam', 'npwp' => null, 'phone' => '123',
+            'email' => null, 'tagline' => 'Agency', 'fax' => null, 'website' => null,
         ]]);
     }
 
@@ -75,7 +83,7 @@ final class CompanyProfileTest extends TestCase
     {
         $this->putProfile(['name' => 'PT. AST', 'logo' => 'x', 'isAdmin' => true])->assertOk();
 
-        $this->assertSame(['name', 'address', 'npwp', 'phone', 'email'], array_keys($this->stored()));
+        $this->assertSame(['name', 'address', 'npwp', 'phone', 'email', 'tagline', 'fax', 'website'], array_keys($this->stored()));
         $this->assertSame('PT. AST', $this->stored()['name']);
     }
 
@@ -86,9 +94,12 @@ final class CompanyProfileTest extends TestCase
             'an invalid email' => [['email' => 'not-an-email'], 'email'],
             'an email too long' => [['email' => str_repeat('a', 64).'@'.str_repeat('b', 63).'.'.str_repeat('c', 63).'.'.str_repeat('d', 63).'.com'], 'email'],
             'a name too long' => [['name' => str_repeat('x', 256)], 'name'],
+            'a tagline too long' => [['tagline' => str_repeat('x', 256)], 'tagline'],
             'an address too long' => [['address' => str_repeat('x', 1001)], 'address'],
             'an npwp too long' => [['npwp' => str_repeat('1', 33)], 'npwp'],
             'a phone too long' => [['phone' => str_repeat('1', 65)], 'phone'],
+            'a fax too long' => [['fax' => str_repeat('1', 65)], 'fax'],
+            'a website too long' => [['website' => str_repeat('x', 256)], 'website'],
             'a list as a name' => [['name' => ['x']], 'name'],
             'a number as an address' => [['address' => 12], 'address'],
             'a NUL byte' => [['name' => "a\u{0}b"], 'name'],
@@ -111,6 +122,7 @@ final class CompanyProfileTest extends TestCase
         $this->putProfile([
             'name' => str_repeat('n', 255), 'address' => str_repeat('a', 1000), 'npwp' => str_repeat('1', 32),
             'phone' => str_repeat('2', 64), 'email' => str_repeat('e', 64).'@example.com',
+            'tagline' => str_repeat('t', 255), 'fax' => str_repeat('3', 64), 'website' => 'www.awak.co.id',
         ])->assertOk();
     }
 

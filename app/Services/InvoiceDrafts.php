@@ -6,6 +6,7 @@ use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\JobOrder;
 use App\Support\Money;
+use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -60,8 +61,10 @@ final class InvoiceDrafts
                 $this->fail('jobOrderId', 'A lost job order cannot be invoiced.');
             }
 
-            // [Tahap 2] Kunci item job sheet dan hitung nominal tiap baris
-            $rows = $this->resolveLines($locked, null, $lines);
+            // [Tahap 2] Kunci item job sheet, hitung baris, dan validasi potongan proforma/advance
+            $type = $header['type'];
+            $rows = $this->resolveLines($locked, null, $lines, $type);
+            $header = $this->resolveHeaderAdvance($locked, $type, $header, collect($rows)->pluck('amount')->all());
 
             // [Tahap 3] Simpan header draft dan tulis baris-baris tagihan
             $invoice = new Invoice([...$header, 'job_order_id' => $locked->id, 'status' => 'draft', 'revision' => 0, 'currency' => $locked->currency]);
@@ -95,11 +98,22 @@ final class InvoiceDrafts
                 $this->fail('invoice', 'Only a draft can be changed.');
             }
 
-            // [Tahap 2] Validasi & hitung baris baru bila dikirimkan
-            $rows = $lines === null ? null : $this->resolveLines($locked->jobOrder, $locked, $lines);
+            // [Tahap 2] Validasi & hitung baris baru bila dikirimkan, lalu validasi advance/proforma
+            $type = $header['type'] ?? $locked->type;
+            $rows = $lines === null ? null : $this->resolveLines($locked->jobOrder, $locked, $lines, $type);
+            $amounts = $rows !== null
+                ? collect($rows)->pluck('amount')->all()
+                : $locked->lines()->pluck('amount')->all();
+
+            $mergedHeader = [
+                'less_proforma_id' => array_key_exists('less_proforma_id', $header) ? $header['less_proforma_id'] : $locked->less_proforma_id,
+                'advance_deduction' => array_key_exists('advance_deduction', $header) ? $header['advance_deduction'] : $locked->advance_deduction,
+                ...$header,
+            ];
+            $resolvedHeader = $this->resolveHeaderAdvance($locked->jobOrder, $type, $mergedHeader, $amounts);
 
             // [Tahap 3] Simpan perubahan header dan sinkronkan baris bila ada
-            $locked->fill($header);
+            $locked->fill($resolvedHeader);
             $locked->updated_by = $by;
             $locked->save();
 
@@ -117,17 +131,25 @@ final class InvoiceDrafts
 
     /**
      * Mengubah payload mentah menjadi baris siap simpan setelah mengunci item
-     * job sheet dan memverifikasi sisa belum tertagih (anti over-billing).
+     * job sheet dan memverifikasi sisa belum tertagih (anti over-billing), mendukung
+     * baris hierarkis (`group_header`, `item`, `sub_item`, `handling_fee`, `note`, `discount`)
+     * dan pemisahan otomatis `handling_fee_mode = 'separate_line'`.
      *
      * @param  JobOrder  $jobOrder  Job order induk
      * @param  Invoice|null  $invoice  Invoice yang sedang diedit (null saat create)
      * @param  list<array<string, mixed>>  $lines  Payload baris masukan
+     * @param  string  $type  Jenis invoice (`pre_departure`, `additional`, `proforma`)
      * @return list<array<string, mixed>> Baris ternormalisasi siap simpan
      */
-    private function resolveLines(JobOrder $jobOrder, ?Invoice $invoice, array $lines): array
+    private function resolveLines(JobOrder $jobOrder, ?Invoice $invoice, array $lines, string $type): array
     {
-        // [Tahap 1] Kumpulkan ID item unik dan tolak duplikasi item dalam satu invoice
+        ksort($lines, SORT_NUMERIC);
+        $lines = array_values($lines);
+
+        // [Tahap 1] Kumpulkan ID item & pasangannya (`jobOrderItemId|lineKind`), tolak duplikasi
         $itemIds = [];
+        $seenPairs = [];
+        $explicitHandlingFeeItems = [];
 
         foreach ($lines as $i => $line) {
             $id = $line['jobOrderItemId'] ?? null;
@@ -136,11 +158,27 @@ final class InvoiceDrafts
                 continue;
             }
 
-            if (in_array($id, $itemIds, true)) {
+            $kind = $line['lineKind'] ?? 'item';
+
+            if (! in_array($kind, ['item', 'sub_item', 'handling_fee'], true)) {
+                $this->fail("lines.$i.lineKind", 'A job sheet line must be item, sub_item, or handling_fee.');
+            }
+
+            $pair = "{$id}|{$kind}";
+
+            if (isset($seenPairs[$pair])) {
                 $this->fail("lines.$i.jobOrderItemId", 'This item is already on this invoice.');
             }
 
-            $itemIds[] = $id;
+            $seenPairs[$pair] = true;
+
+            if ($kind === 'handling_fee') {
+                $explicitHandlingFeeItems[$id] = true;
+            }
+
+            if (! in_array($id, $itemIds, true)) {
+                $itemIds[] = $id;
+            }
         }
 
         // [Tahap 2] Kunci baris item dan pastikan setiap item milik job order & siap ditagih
@@ -165,17 +203,59 @@ final class InvoiceDrafts
             }
         }
 
-        // [Tahap 3] Hitung nominal tiap baris (diskon negatif, persentase, nominal manual, atau sisa penuh)
-        $billed = $this->billing->billedByItem($itemIds, $invoice?->id);
+        // [Tahap 3] Hitung nominal tiap baris (non-item hierarkis/diskon, termin persen, nominal, atau auto separate_line)
+        $billed = $type === 'proforma'
+            ? array_fill_keys($itemIds, BigDecimal::zero())
+            : $this->billing->billedByItem($itemIds, $invoice?->id);
         $descriptions = $invoice?->lines()->whereNotNull('job_order_item_id')->pluck('description', 'job_order_item_id') ?? collect();
         $rows = [];
+        $inputIndexToRow = [];
+        $itemCumulative = array_fill_keys($itemIds, BigDecimal::zero());
 
         foreach ($lines as $i => $line) {
             // Validation lets '' and null through `nullable`, so both mean "not sent".
             $hasAmount = isset($line['amount']) && $line['amount'] !== '';
             $hasPercent = isset($line['percent']) && $line['percent'] !== '';
+            $parentIdx = $line['parentIndex'] ?? null;
 
             if (blank($line['jobOrderItemId'] ?? null)) {
+                $kind = $line['lineKind'] ?? 'discount';
+
+                if (in_array($kind, ['group_header', 'note'], true)) {
+                    if ($hasPercent) {
+                        $this->fail("lines.$i.percent", 'A section header or note cannot carry a percentage.');
+                    }
+
+                    if (blank($line['description'] ?? null)) {
+                        $this->fail("lines.$i.description", 'A section header or note needs a description.');
+                    }
+
+                    if ($hasAmount && ! Money::of($line['amount'])->isZero()) {
+                        $this->fail("lines.$i.amount", 'A section header or note must have zero amount.');
+                    }
+
+                    $rowIdx = count($rows);
+                    $inputIndexToRow[$i] = $rowIdx;
+                    $rows[] = [
+                        'job_order_item_id' => null,
+                        'parent_line_id' => $line['parentLineId'] ?? null,
+                        '_parent_row' => $parentIdx !== null ? ($inputIndexToRow[$parentIdx] ?? null) : null,
+                        'line_kind' => $kind,
+                        'service_date' => $line['serviceDate'] ?? null,
+                        'crew_name' => $line['crewName'] ?? null,
+                        'formula_text' => $line['formulaText'] ?? null,
+                        'discount_pct' => $line['discountPct'] ?? null,
+                        'description' => $line['description'],
+                        'qty' => null,
+                        'unit_price' => null,
+                        'amount' => '0.00',
+                        'category_id' => null,
+                        'sort_order' => $rowIdx,
+                    ];
+
+                    continue;
+                }
+
                 if ($hasPercent) {
                     $this->fail("lines.$i.percent", 'A discount is entered as an amount.');
                 }
@@ -188,9 +268,23 @@ final class InvoiceDrafts
                     $this->fail("lines.$i.amount", 'A line without a job sheet item must be a discount: a negative amount.');
                 }
 
+                $rowIdx = count($rows);
+                $inputIndexToRow[$i] = $rowIdx;
                 $rows[] = [
-                    'job_order_item_id' => null, 'description' => $line['description'], 'qty' => null, 'unit_price' => null,
-                    'amount' => Money::format(Money::of($line['amount'])), 'category_id' => null, 'sort_order' => $i,
+                    'job_order_item_id' => null,
+                    'parent_line_id' => $line['parentLineId'] ?? null,
+                    '_parent_row' => $parentIdx !== null ? ($inputIndexToRow[$parentIdx] ?? null) : null,
+                    'line_kind' => 'discount',
+                    'service_date' => $line['serviceDate'] ?? null,
+                    'crew_name' => $line['crewName'] ?? null,
+                    'formula_text' => $line['formulaText'] ?? null,
+                    'discount_pct' => $line['discountPct'] ?? null,
+                    'description' => $line['description'],
+                    'qty' => null,
+                    'unit_price' => null,
+                    'amount' => Money::format(Money::of($line['amount'])),
+                    'category_id' => null,
+                    'sort_order' => $rowIdx,
                 ];
 
                 continue;
@@ -198,10 +292,70 @@ final class InvoiceDrafts
 
             $item = $items[$line['jobOrderItemId']];
             $billing = Money::of($item->billing_amount);
-            $left = $billing->minus($billed[$item->id]);
+            $left = $billing->minus($billed[$item->id])->minus($itemCumulative[$item->id]);
+            $kind = $line['lineKind'] ?? 'item';
 
             if ($hasAmount && $hasPercent) {
                 $this->fail("lines.$i.percent", 'Send an amount or a percentage, not both.');
+            }
+
+            // Emisi otomatis cost + separate handling_fee line bila handling_fee_mode === 'separate_line'
+            $canAutoSplit = ! $hasAmount
+                && ! $hasPercent
+                && $kind === 'item'
+                && ! isset($explicitHandlingFeeItems[$item->id])
+                && ($item->handling_fee_mode ?? 'inline') === 'separate_line'
+                && $item->cost !== null
+                && $item->fee_pct !== null
+                && BigDecimal::of($item->fee_pct)->isPositive()
+                && $left->isEqualTo($billing)
+                && Money::of($item->cost)->isPositive()
+                && Money::of($item->cost)->isLessThan($billing);
+
+            if ($canAutoSplit) {
+                $costAmount = Money::of($item->cost);
+                $feeAmount = $billing->minus($costAmount);
+                $itemCumulative[$item->id] = $itemCumulative[$item->id]->plus($billing);
+
+                $primaryIdx = count($rows);
+                $inputIndexToRow[$i] = $primaryIdx;
+                $rows[] = [
+                    'job_order_item_id' => $item->id,
+                    'parent_line_id' => $line['parentLineId'] ?? null,
+                    '_parent_row' => $parentIdx !== null ? ($inputIndexToRow[$parentIdx] ?? null) : null,
+                    'line_kind' => 'item',
+                    'service_date' => $line['serviceDate'] ?? $item->service_date?->format('Y-m-d'),
+                    'crew_name' => $line['crewName'] ?? $item->crew_name,
+                    'formula_text' => $line['formulaText'] ?? $item->formula_text,
+                    'discount_pct' => $line['discountPct'] ?? $item->discount_pct,
+                    'description' => $this->description($line, $descriptions->get($item->id), $item->description, false),
+                    'qty' => $item->qty,
+                    'unit_price' => $item->unit_price,
+                    'amount' => Money::format($costAmount),
+                    'category_id' => $item->category_id,
+                    'sort_order' => $primaryIdx,
+                ];
+
+                $feeIdx = count($rows);
+                $feeLabel = rtrim(rtrim((string) BigDecimal::of($item->fee_pct)->toScale(2), '0'), '.');
+                $rows[] = [
+                    'job_order_item_id' => $item->id,
+                    'parent_line_id' => null,
+                    '_parent_row' => $primaryIdx,
+                    'line_kind' => 'handling_fee',
+                    'service_date' => $line['serviceDate'] ?? $item->service_date?->format('Y-m-d'),
+                    'crew_name' => null,
+                    'formula_text' => null,
+                    'discount_pct' => null,
+                    'description' => "{$feeLabel}% agent handling charges from total cost",
+                    'qty' => null,
+                    'unit_price' => null,
+                    'amount' => Money::format($feeAmount),
+                    'category_id' => $item->category_id,
+                    'sort_order' => $feeIdx,
+                ];
+
+                continue;
             }
 
             if ($hasPercent) {
@@ -230,18 +384,98 @@ final class InvoiceDrafts
                 $this->fail($key, 'Only '.Money::format($left).' is left to bill on this item.');
             }
 
+            $itemCumulative[$item->id] = $itemCumulative[$item->id]->plus($amount);
+            $rowIdx = count($rows);
+            $inputIndexToRow[$i] = $rowIdx;
+
             $rows[] = [
                 'job_order_item_id' => $item->id,
+                'parent_line_id' => $line['parentLineId'] ?? null,
+                '_parent_row' => $parentIdx !== null ? ($inputIndexToRow[$parentIdx] ?? null) : null,
+                'line_kind' => $kind,
+                'service_date' => $line['serviceDate'] ?? $item->service_date?->format('Y-m-d'),
+                'crew_name' => $line['crewName'] ?? $item->crew_name,
+                'formula_text' => $line['formulaText'] ?? $item->formula_text,
+                'discount_pct' => $line['discountPct'] ?? $item->discount_pct,
                 'description' => $this->description($line, $descriptions->get($item->id), $item->description, $hasPercent),
-                'qty' => $item->qty,
-                'unit_price' => $item->unit_price,
+                'qty' => $kind === 'handling_fee' ? null : $item->qty,
+                'unit_price' => $kind === 'handling_fee' ? null : $item->unit_price,
                 'amount' => Money::format($amount),
                 'category_id' => $item->category_id,
-                'sort_order' => $i,
+                'sort_order' => $rowIdx,
             ];
         }
 
+        if (count($rows) > Invoice::MAX_LINES) {
+            $this->fail('lines', 'An invoice may have at most '.Invoice::MAX_LINES.' lines.');
+        }
+
         return $rows;
+    }
+
+    /**
+     * Memvalidasi dan menormalkan `less_proforma_id` & `advance_deduction` terhadap subtotal invoice.
+     *
+     * @param  JobOrder  $jobOrder  Job order induk
+     * @param  string  $type  Jenis invoice (`pre_departure`, `additional`, `proforma`)
+     * @param  array<string, mixed>  $header  Atribut header
+     * @param  list<string>  $lineAmounts  Daftar nominal baris
+     * @return array<string, mixed> Atribut header ternormalisasi
+     */
+    private function resolveHeaderAdvance(JobOrder $jobOrder, string $type, array $header, array $lineAmounts): array
+    {
+        if ($type === 'proforma') {
+            if (($header['less_proforma_id'] ?? null) !== null) {
+                $this->fail('lessProformaId', 'A proforma invoice cannot deduct another proforma.');
+            }
+
+            if (($header['advance_deduction'] ?? null) !== null && Money::of($header['advance_deduction'])->isPositive()) {
+                $this->fail('advanceDeduction', 'A proforma invoice cannot carry an advance deduction.');
+            }
+
+            $header['less_proforma_id'] = null;
+            $header['advance_deduction'] = null;
+
+            return $header;
+        }
+
+        $proformaId = $header['less_proforma_id'] ?? null;
+
+        if ($proformaId !== null) {
+            $proforma = Invoice::whereKey($proformaId)->first();
+
+            if ($proforma === null || $proforma->job_order_id !== $jobOrder->id || $proforma->type !== 'proforma' || $proforma->status === 'void') {
+                $this->fail('lessProformaId', 'Select an active proforma invoice on this job order.');
+            }
+
+            if (($header['advance_deduction'] ?? null) === null) {
+                $header['advance_deduction'] = Money::format(Money::sum($proforma->lines()->pluck('amount')));
+            }
+        }
+
+        $rawAdvance = $header['advance_deduction'] ?? null;
+
+        if ($rawAdvance === null) {
+            return $header;
+        }
+
+        $advance = Money::of($rawAdvance);
+
+        if (! $advance->isPositive()) {
+            $header['advance_deduction'] = null;
+
+            return $header;
+        }
+
+        $subtotal = Money::sum($lineAmounts);
+
+        if (! $advance->isLessThan($subtotal)) {
+            $this->fail('advanceDeduction', 'Advance deduction must be less than the invoice subtotal.');
+        }
+
+        $header['advance_deduction'] = Money::format($advance);
+
+        return $header;
     }
 
     /**
@@ -285,15 +519,37 @@ final class InvoiceDrafts
     private function writeLines(Invoice $invoice, array $rows): void
     {
         $existing = $invoice->lines()->get();
-        $byItem = $existing->whereNotNull('job_order_item_id')->keyBy('job_order_item_id');
-        $discounts = $existing->whereNull('job_order_item_id')->values();
+        $byPair = $existing->whereNotNull('job_order_item_id')->keyBy(
+            fn (InvoiceLine $line) => $line->job_order_item_id.'|'.($line->line_kind ?? 'item')
+        );
+        $nonItemPool = $existing->whereNull('job_order_item_id')->values();
         $kept = [];
+        $saved = [];
 
-        foreach ($rows as $row) {
-            $line = $row['job_order_item_id'] !== null ? $byItem->get($row['job_order_item_id']) : $discounts->shift();
+        foreach ($rows as $idx => $row) {
+            $data = $row;
+            unset($data['_parent_row']);
+
+            $line = $data['job_order_item_id'] !== null
+                ? $byPair->get($data['job_order_item_id'].'|'.($data['line_kind'] ?? 'item'))
+                : $nonItemPool->shift();
             $line ??= new InvoiceLine(['invoice_id' => $invoice->id]);
-            $line->fill($row)->save();
+            $line->fill($data)->save();
             $kept[] = $line->id;
+            $saved[$idx] = $line;
+        }
+
+        foreach ($rows as $idx => $row) {
+            $parentIdx = $row['_parent_row'] ?? null;
+
+            if ($parentIdx !== null && isset($saved[$parentIdx])) {
+                $parentId = $saved[$parentIdx]->id;
+
+                if ($saved[$idx]->parent_line_id !== $parentId) {
+                    $saved[$idx]->parent_line_id = $parentId;
+                    $saved[$idx]->save();
+                }
+            }
         }
 
         $existing->whereNotIn('id', $kept)->each->delete();

@@ -7,6 +7,7 @@ use App\Models\JobOrder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Validation\Rule;
 
 /**
  * ============================================================================
@@ -34,7 +35,7 @@ class AgencyVesselController extends ReferenceCrudController
     protected string $model = AgencyVessel::class;
 
     /**
-     * Aturan validasi payload kapal.
+     * Aturan validasi payload kapal (termasuk metrik teknis tarif maritim).
      *
      * @param  Request  $request  Payload HTTP masuk
      * @return array<string, array<int, mixed>> Aturan validasi Laravel
@@ -45,21 +46,62 @@ class AgencyVesselController extends ReferenceCrudController
             'name' => ['required', 'string', 'max:255'],
             'flag' => ['nullable', 'string', 'max:100'],
             'grt' => ['nullable', 'string', 'max:50'],
+            'grt_numeric' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999999.99', 'decimal:0,2'],
+            'loa_meters' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:9999.99', 'decimal:0,2'],
+            'trade_type' => ['sometimes', 'required', Rule::in(AgencyVessel::TRADE_TYPES)],
+            'ex_vessel_name' => ['sometimes', 'nullable', 'string', 'max:255'],
             'is_active' => ['boolean'],
         ];
     }
 
     /**
-     * Memetakan flag `isActive` camelCase menjadi `is_active`.
+     * Memetakan field camelCase kapal menjadi kolom snake_case dan mem-parsing `grt_numeric` otomatis
+     * dari `grt` bila `grtNumeric` tidak dikirimkan secara eksplisit.
      *
      * @param  Request  $request  Payload HTTP masuk
      * @return array<string, mixed> Atribut ternormalisasi
      */
     protected function payload(Request $request): array
     {
-        return [
+        $input = $request->all();
+        $blank = fn (mixed $v): mixed => ($v === '' ? null : $v);
+
+        $mapped = [
             'is_active' => $request->boolean('isActive', true),
         ];
+
+        $camelMap = [
+            'grtNumeric' => 'grt_numeric',
+            'loaMeters' => 'loa_meters',
+            'tradeType' => 'trade_type',
+            'exVesselName' => 'ex_vessel_name',
+        ];
+
+        foreach ($camelMap as $camel => $column) {
+            if (array_key_exists($camel, $input)) {
+                $mapped[$column] = $blank($input[$camel]);
+            }
+        }
+
+        // Auto-parse grt_numeric saat string GRT diberikan tanpa override eksplisit grtNumeric.
+        if (! array_key_exists('grt_numeric', $mapped)
+            && ! array_key_exists('grt_numeric', $input)
+            && array_key_exists('grt', $input)) {
+            $parsed = AgencyVessel::parseNumericGrt($blank($input['grt']) !== null ? (string) $input['grt'] : null);
+
+            if ($parsed !== null) {
+                $mapped['grt_numeric'] = $parsed;
+            }
+        }
+
+        // Default trade_type hanya pada pembuatan baru jika tidak dikirimkan.
+        if (! $request->route('id')
+            && ! array_key_exists('trade_type', $mapped)
+            && ! array_key_exists('trade_type', $input)) {
+            $mapped['trade_type'] = 'foreign';
+        }
+
+        return $mapped;
     }
 
     // ============================================================================
@@ -86,6 +128,10 @@ class AgencyVesselController extends ReferenceCrudController
             ->where('agency_vessel_id', $id)
             ->where('vessel_name', '!=', $name)
             ->update(['vessel_name' => $name]);
+        JobOrder::withTrashed()
+            ->where('secondary_vessel_id', $id)
+            ->where(fn ($q) => $q->whereNull('secondary_vessel_name')->orWhere('secondary_vessel_name', '!=', $name))
+            ->update(['secondary_vessel_name' => $name]);
 
         return $response;
     }

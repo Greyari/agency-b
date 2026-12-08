@@ -30,7 +30,7 @@ class ServiceItemPrice extends BaseModel
     // ============================================================================
 
     /** @var list<string> */
-    protected $fillable = ['service_item_id', 'client_id', 'currency', 'unit_price', 'fee_pct', 'valid_from', 'valid_to', 'notes'];
+    protected $fillable = ['service_item_id', 'client_id', 'currency', 'unit_price', 'fee_pct', 'discount_pct', 'valid_from', 'valid_to', 'notes'];
 
     /**
      * Konversi tipe data atribut otomatis.
@@ -42,6 +42,7 @@ class ServiceItemPrice extends BaseModel
         return [
             'unit_price' => 'decimal:2',
             'fee_pct' => 'decimal:2',
+            'discount_pct' => 'decimal:2',
             'valid_from' => 'date:Y-m-d',
             'valid_to' => 'date:Y-m-d',
         ];
@@ -55,7 +56,7 @@ class ServiceItemPrice extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['service_item_id', 'client_id', 'currency', 'unit_price', 'fee_pct', 'valid_from', 'valid_to', 'notes'])
+            ->logOnly(['service_item_id', 'client_id', 'currency', 'unit_price', 'fee_pct', 'discount_pct', 'valid_from', 'valid_to', 'notes'])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)

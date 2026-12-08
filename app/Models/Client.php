@@ -31,7 +31,8 @@ class Client extends BaseModel
     /** @var list<string> */
     protected $fillable = [
         'name', 'legal_name', 'billing_address', 'contact_name',
-        'contact_email', 'contact_phone', 'synced_at', 'is_active', 'default_currency', 'payment_terms_days',
+        'contact_email', 'contact_phone', 'fax', 'website', 'synced_at',
+        'is_active', 'default_currency', 'payment_terms_days', 'default_discount_pct',
     ];
 
     /**
@@ -45,6 +46,7 @@ class Client extends BaseModel
             'is_active' => 'boolean',
             'synced_at' => 'datetime',
             'payment_terms_days' => 'integer',
+            'default_discount_pct' => 'decimal:2',
         ];
     }
 
@@ -56,7 +58,11 @@ class Client extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['name', 'legal_name', 'billing_address', 'contact_name', 'contact_email', 'contact_phone', 'is_active', 'default_currency', 'payment_terms_days'])
+            ->logOnly([
+                'name', 'legal_name', 'billing_address', 'contact_name', 'contact_email',
+                'contact_phone', 'fax', 'website', 'is_active', 'default_currency',
+                'payment_terms_days', 'default_discount_pct',
+            ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)
