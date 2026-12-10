@@ -50,7 +50,7 @@ class ServiceItemController extends Controller
     // ============================================================================
 
     /** Daftar kunci payload camelCase yang diizinkan pada request create/update. */
-    private const KEYS = ['categoryId', 'code', 'name', 'pricingType', 'unit', 'defaultFeePct', 'formulaConfig', 'isActive'];
+    private const KEYS = ['categoryId', 'quotationSection', 'code', 'name', 'pricingType', 'unit', 'defaultFeePct', 'formulaConfig', 'isActive'];
 
     // ============================================================================
     // 2. ENDPOINT KATALOG & KUTIPAN HARGA (HTTP HANDLERS)
@@ -187,10 +187,13 @@ class ServiceItemController extends Controller
      */
     public function priceQuote(Request $request, ServiceItem $item, CatalogPricing $pricing, JobSheetPricing $sheetPricing): JsonResponse
     {
-        // [Tahap 1] Validasi UUID job order aktif dan tanggal layanan
+        // [Tahap 1] Validasi UUID job order aktif, tanggal layanan, serta parameter formula opsional
         $data = $request->validate([
             'job_order_id' => ['bail', 'required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
             'service_date' => ['bail', 'required', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2999-12-31'],
+            'multiplierPct' => ['nullable', 'numeric', 'min:0', 'max:1000', 'decimal:0,2'],
+            'deductionAmount' => ['nullable', 'numeric', 'min:0', 'max:'.JobSheetPricing::MAX_AMOUNT, 'decimal:0,2'],
+            'deductionNote' => ['nullable', 'string', 'max:255'],
         ]);
 
         // [Tahap 2] Hitung tarif berlaku melalui CatalogPricing dan sembunyikan fee_pct jika perlu
@@ -230,6 +233,9 @@ class ServiceItemController extends Controller
                     'hours' => $request->query('hours'),
                     'ways' => $request->query('ways'),
                     'tug_count' => $request->query('tugCount'),
+                    'multiplier_pct' => $data['multiplierPct'] ?? null,
+                    'deduction_amount' => $data['deductionAmount'] ?? null,
+                    'deduction_note' => $data['deductionNote'] ?? null,
                 ], fn ($v) => $v !== null && $v !== ''),
             ]);
 
@@ -290,8 +296,9 @@ class ServiceItemController extends Controller
         // [Tahap 1] Gabungkan nilai eksisting dengan field yang dikirim request
         $input = $request->all();
 
-        $candidate = $current === null ? ['isActive' => true] : [
+        $candidate = $current === null ? ['isActive' => true, 'quotationSection' => 'I'] : [
             'categoryId' => $current->category_id,
+            'quotationSection' => $current->quotation_section ?? 'I',
             'code' => $current->code,
             'name' => $current->name,
             'pricingType' => $current->pricing_type->value,
@@ -323,6 +330,7 @@ class ServiceItemController extends Controller
 
         $validated = Validator::make($candidate, [
             'categoryId' => ['bail', 'required', 'uuid', 'exists:invoice_line_categories,id'],
+            'quotationSection' => ['sometimes', 'required', Rule::in(ServiceItem::QUOTATION_SECTIONS)],
             'code' => ['bail', 'required', 'string', 'max:50', 'regex:/^[A-Z0-9][A-Z0-9._-]*$/', Rule::unique('service_items', 'code')->ignore($current?->id)],
             'name' => ['required', 'string', 'max:255'],
             'pricingType' => ['bail', 'required', Rule::enum(ServicePricingType::class)],
@@ -338,6 +346,13 @@ class ServiceItemController extends Controller
             'defaultFeePct.required' => 'A cost-plus item needs a default fee percentage.',
             'defaultFeePct.prohibited' => 'Only a cost-plus item has a default fee percentage.',
         ])->validate();
+
+        // Validasi sub-kunci opsional secara terpisah agar sub-kunci formula lain (rate_per_gt, period_days, dll.) tidak terhapus oleh Laravel Validator.
+        if (is_array($validated['formulaConfig'] ?? null)) {
+            Validator::make(['formulaConfig' => $validated['formulaConfig']], [
+                'formulaConfig.multiplier_pct' => ['nullable', 'numeric', 'min:0', 'max:1000', 'decimal:0,2'],
+            ])->validate();
+        }
 
         // [Tahap 3] Tolak perubahan pricingType jika sudah memiliki daftar harga atau baris job sheet
         if ($current !== null
@@ -355,6 +370,7 @@ class ServiceItemController extends Controller
 
         return [
             'category_id' => $validated['categoryId'],
+            'quotation_section' => $validated['quotationSection'] ?? 'I',
             'code' => $validated['code'],
             'name' => $validated['name'],
             'pricing_type' => $validated['pricingType'],

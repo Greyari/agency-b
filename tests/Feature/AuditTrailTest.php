@@ -139,12 +139,12 @@ class AuditTrailTest extends TestCase
     public function test_an_admin_change_shows_before_and_after_and_a_permission_change_shows_who_gained_or_lost(): void
     {
         $this->row('admin', 'user.updated', ['properties' => ['changes' => ['role' => ['old' => 'Ops', 'new' => 'Finance']]]]);
-        $this->row('admin', 'permissions.updated', ['properties' => ['changes' => ['reports.view' => ['added' => ['Ops'], 'removed' => []]]]]);
+        $this->row('admin', 'permissions.updated', ['properties' => ['changes' => ['costs.view' => ['added' => ['Ops'], 'removed' => []]]]]);
 
         $rows = collect($this->getJson('/api/v1/audit/logs?scope=admin')->assertOk()->json('data'))->keyBy('event');
 
         $this->assertSame([['field' => 'role', 'old' => 'Ops', 'new' => 'Finance']], $rows['user.updated']['changes']);
-        $this->assertSame([['field' => 'reports.view', 'old' => [], 'new' => ['Ops']]], $rows['permissions.updated']['changes']);
+        $this->assertSame([['field' => 'costs.view', 'old' => [], 'new' => ['Ops']]], $rows['permissions.updated']['changes']);
     }
 
     public function test_a_secret_is_masked_on_read_even_if_one_was_stored_by_mistake(): void

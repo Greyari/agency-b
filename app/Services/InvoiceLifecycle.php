@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\BankAccount;
 use App\Models\Invoice;
+use App\Models\InvoicePayment;
 use App\Models\User;
 use App\Support\Audit;
 use App\Support\Money;
@@ -201,7 +202,21 @@ final class InvoiceLifecycle
                 }
             }
 
-            // [Tahap 3] Simpan status paid dan catat audit trail
+            // [Tahap 3] Catat pembayaran pelunasan untuk sisa saldo (bila > 0), simpan status paid, dan catat audit
+            $locked->load('lines');
+            $remaining = Money::of($locked->total)->minus(Money::sum($locked->payments()->pluck('amount')));
+
+            if ($remaining->isPositive()) {
+                InvoicePayment::create([
+                    'invoice_id' => $locked->id,
+                    'payment_date' => $paidAt ?? Carbon::now(DocumentNumbers::TIMEZONE)->toDateString(),
+                    'amount' => Money::format($remaining),
+                    'bank_account_id' => $locked->bank_account_id,
+                    'reference' => 'Full settlement',
+                    'recorded_by' => $by->id,
+                ]);
+            }
+
             $locked->status = 'paid';
             $locked->paid_at = $paidAt === null ? now() : Carbon::parse($paidAt.' 12:00:00', DocumentNumbers::TIMEZONE)->utc();
             $locked->updated_by = $by->name;

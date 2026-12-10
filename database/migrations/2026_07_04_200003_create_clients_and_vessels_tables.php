@@ -68,6 +68,7 @@ return new class extends Migration
             $table->decimal('loa_meters', 6, 2)->nullable();
             $table->string('trade_type', 20)->default('foreign');
             $table->string('ex_vessel_name', 255)->nullable();
+            $table->foreignUuid('default_client_id')->nullable()->index()->constrained('clients')->nullOnDelete();
             $table->boolean('is_active')->default(true);
             $table->string('created_by')->nullable();
             $table->string('updated_by')->nullable();

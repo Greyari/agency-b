@@ -45,6 +45,7 @@ return new class extends Migration
             $table->string('unit')->nullable();
             $table->decimal('default_fee_pct', 5, 2)->nullable();
             $table->json('formula_config')->nullable();
+            $table->string('quotation_section', 4)->default('I');
             $table->boolean('is_active')->default(true);
             $table->string('created_by')->nullable();
             $table->string('updated_by')->nullable();

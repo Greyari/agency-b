@@ -82,22 +82,22 @@ class PermissionMatrixTest extends TestCase
         $admin = $this->actAs('Admin');
         $matrix = $this->currentMatrix();
 
-        // Ops may now see the revenue report; Finance may no longer write invoices.
-        $matrix['reports.view'][] = 'Ops';
+        // Ops may now see bank settings; Finance may no longer write invoices.
+        $matrix['settings.billing'][] = 'Ops';
         $matrix['invoices.manage'] = array_values(array_diff($matrix['invoices.manage'], ['Finance']));
         $this->putJson('/api/v1/admin/permissions', ['permissions' => $matrix])->assertOk();
 
         Passport::actingAs(User::factory()->create(['role' => 'Ops']));
-        $this->getJson('/api/v1/reports/revenue')->assertOk();
+        $this->postJson('/api/v1/bank-accounts', [])->assertUnprocessable();
         $this->getJson('/api/v1/auth/me')->assertJsonFragment(['permissions' => app(PermissionRegistry::class)->forRole('Ops')]);
-        $this->assertContains('reports.view', $this->getJson('/api/v1/auth/me')->json('permissions'));
+        $this->assertContains('settings.billing', $this->getJson('/api/v1/auth/me')->json('permissions'));
 
         Passport::actingAs(User::factory()->create(['role' => 'Finance']));
         $this->postJson('/api/v1/invoices', [])->assertForbidden();
 
         $row = Activity::where('log_name', 'admin')->where('event', 'permissions.updated')->firstOrFail();
         $this->assertSame($admin->id, $row->causer_id);
-        $this->assertSame(['Ops'], $row->properties['changes']['reports.view']['added']);
+        $this->assertSame(['Ops'], $row->properties['changes']['settings.billing']['added']);
         $this->assertSame(['Finance'], $row->properties['changes']['invoices.manage']['removed']);
     }
 

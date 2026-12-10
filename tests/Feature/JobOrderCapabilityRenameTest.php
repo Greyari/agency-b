@@ -48,10 +48,10 @@ final class JobOrderCapabilityRenameTest extends TestCase
         app(PermissionRegistry::class)->matrix();
 
         $capabilities = config('permissions.capabilities');
-        $capabilities['reports.view']['roles'][] = 'Ops';
+        $capabilities['costs.view']['roles'][] = 'Ops';
         config(['permissions.capabilities' => $capabilities]);
         $afterDeploy = new PermissionRegistry(app(AppSettings::class));
 
-        $this->assertSame(['Admin', 'Finance', 'Ops'], $afterDeploy->matrix()['reports.view']);
+        $this->assertSame(['Admin', 'Finance', 'Ops'], $afterDeploy->matrix()['costs.view']);
     }
 }

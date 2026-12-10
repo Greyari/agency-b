@@ -47,7 +47,14 @@ class InvoiceController extends Controller
     private const JOB_ORDER = 'jobOrder:id,jo_number,vessel_name,secondary_vessel_name,call_type,subject,owner_id,owner_name,currency,status';
 
     /** Daftar relasi eager-load standar detail invoice. */
-    private const WITH = [self::JOB_ORDER, 'lines.category:id,name', 'issuer:id,name', 'lessProforma:id,invoice_number,revision,type,status'];
+    private const WITH = [
+        self::JOB_ORDER,
+        'lines.category:id,name',
+        'issuer:id,name',
+        'lessProforma:id,invoice_number,revision,type,status',
+        'payments.bankAccount:id,bank_name,account_number,currency',
+        'payments.recorder:id,name',
+    ];
 
     /** PostgreSQL menolak byte NUL dan UTF-8 rusak (22021); modifier `u` menegakkannya di validasi. */
     private const CLEAN_TEXT = 'regex:/^[^\x00]*$/u';
@@ -132,6 +139,7 @@ class InvoiceController extends Controller
         $query = Invoice::query()
             ->with([self::JOB_ORDER])
             ->withSum('lines as lines_sum', 'amount')
+            ->withSum('payments as payments_sum', 'amount')
             ->filtered($filters);
 
         return response()->json(

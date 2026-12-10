@@ -15,7 +15,7 @@ use Maatwebsite\Excel\Facades\Excel;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use Spatie\Activitylog\Models\Activity;
-use Tests\Concerns\BuildsReportData;
+use Tests\Concerns\BuildsInvoices;
 use Tests\TestCase;
 
 /**
@@ -24,7 +24,7 @@ use Tests\TestCase;
  */
 final class InvoiceExportTest extends TestCase
 {
-    use BuildsReportData;
+    use BuildsInvoices;
     use RefreshDatabase;
 
     private User $user;

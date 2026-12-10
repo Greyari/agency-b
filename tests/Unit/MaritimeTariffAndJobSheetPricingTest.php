@@ -45,7 +45,7 @@ final class MaritimeTariffAndJobSheetPricingTest extends TestCase
 
         // 14 - 5 = 9 billable days => 1 block of 10d => 1993 * 0.141 = 281.013 => * 0.95 = 266.96235 => 266.96
         $this->assertSame('266.96', $result['billing_amount']);
-        $this->assertStringContainsString('1,993 GT x USD 0.141 x 1 period (10d)', (string) $result['formula_text']);
+        $this->assertStringContainsString('1 x 1,993 GR (Gross Ton) x USD 0.141 x 100% (10d)', (string) $result['formula_text']);
         $this->assertStringContainsString('excl. 5 dock days', (string) $result['formula_text']);
         $this->assertStringContainsString('after disc. 5%', (string) $result['formula_text']);
     }
@@ -106,5 +106,82 @@ final class MaritimeTariffAndJobSheetPricingTest extends TestCase
         $this->assertSame('895.55', $result['billing_amount']);
         $this->assertStringContainsString('4.34 hrs', (string) $result['formula_text']);
         $this->assertStringContainsString('3,062,400', (string) $result['formula_text']);
+    }
+
+    public function test_multiplier_pct_scales_all_four_maritime_formulas_and_formats_gr_gross_ton_text(): void
+    {
+        $pricing = new JobSheetPricing(new MaritimeTariff);
+
+        $gtBlock = $pricing->compute(ServicePricingType::GtBlockRate, [
+            'currency' => 'USD',
+            'gt' => '1993.00',
+            'config' => ['rate_per_gt' => '0.141', 'period_days' => 10],
+            'params' => ['days' => 10, 'multiplier_pct' => 50],
+        ]);
+        $this->assertSame('140.51', $gtBlock['billing_amount']);
+        $this->assertStringContainsString('1 x 1,993 GR (Gross Ton) x USD 0.141 x 50% (10d)', (string) $gtBlock['formula_text']);
+
+        $pilot = $pricing->compute(ServicePricingType::FixedPlusGtMin, [
+            'currency' => 'USD',
+            'gt' => '1993.00',
+            'config' => ['fixed_fee' => '227.00', 'var_rate' => '0.045', 'min_per_trip' => '100.00'],
+            'params' => ['trips' => 2, 'multiplier_pct' => 80],
+        ]);
+        // 2 * (227 + 0.045 * 1993) = 633.37; * 80% = 506.696 => 506.70
+        $this->assertSame('506.70', $pilot['billing_amount']);
+        $this->assertStringContainsString(
+            'Fixed Tariff : 2 x USD 227.00 x 80% + Variable Tariff : 2 x 1,993 GR (Gross Ton) x 0.045 x 80%',
+            (string) $pilot['formula_text']
+        );
+
+        $vts = $pricing->compute(ServicePricingType::TieredGtFlat, [
+            'currency' => 'USD',
+            'gt' => '2000.00',
+            'trade_type' => 'foreign',
+            'params' => ['qty' => 1, 'multiplier_pct' => 50],
+        ]);
+        $this->assertSame('22.50', $vts['billing_amount']);
+        $this->assertStringContainsString('2,000 GR (Gross Ton) (300 – 3,500 GT, Foreign): USD 45.00 x 1 x 50%', (string) $vts['formula_text']);
+
+        $tug = $pricing->compute(ServicePricingType::TieredGtHourly, [
+            'currency' => 'USD',
+            'gt' => '1993.00',
+            'trade_type' => 'foreign',
+            'exchange_rate' => '16000.000000',
+            'params' => ['ways' => 2, 'hours' => 3.0, 'multiplier_pct' => 50],
+        ]);
+        // (3,062,400 + 120 * 1,993) * 4.34 * 50% / 16,000 = 447.774075 => 447.77
+        $this->assertSame('447.77', $tug['billing_amount']);
+        $this->assertStringContainsString('(IDR 3,062,400 + 120 x 1,993 GR (Gross Ton)) x 4.34 hrs x 50% / 16,000', (string) $tug['formula_text']);
+    }
+
+    public function test_third_party_deduction_reduces_total_with_note_and_clamps_at_zero(): void
+    {
+        $pricing = new JobSheetPricing(new MaritimeTariff);
+
+        $fixed = $pricing->compute(ServicePricingType::FixedUnit, [
+            'currency' => 'USD',
+            'unit_price' => '1200.00',
+            'qty' => '1',
+            'params' => [
+                'deduction_amount' => '500.00',
+                'deduction_note' => 'Already invoiced to ASL Shipyard',
+            ],
+        ]);
+        $this->assertSame('700.00', $fixed['billing_amount']);
+        $this->assertStringContainsString('- USD 500.00 (Already invoiced to ASL Shipyard)', (string) $fixed['formula_text']);
+
+        $clamped = $pricing->compute(ServicePricingType::GtBlockRate, [
+            'currency' => 'USD',
+            'gt' => '1993.00',
+            'config' => ['rate_per_gt' => '0.141', 'period_days' => 10],
+            'params' => [
+                'days' => 10,
+                'deduction_amount' => '9999.00',
+                'deduction_note' => 'Paid directly',
+            ],
+        ]);
+        $this->assertSame('0.00', $clamped['billing_amount']);
+        $this->assertStringContainsString('- USD 9,999.00 (Paid directly)', (string) $clamped['formula_text']);
     }
 }

@@ -44,7 +44,7 @@ class JobOrderItem extends BaseModel
     protected $fillable = [
         'job_order_id', 'service_item_id', 'category_id', 'description', 'source', 'service_date', 'qty', 'unit_price',
         'cost', 'cost_currency', 'cost_original', 'exchange_rate', 'fee_pct', 'discount_pct', 'handling_fee_mode',
-        'crew_name', 'dock_days_excluded', 'formula_params', 'formula_text',
+        'crew_name', 'dock_days_excluded', 'formula_params', 'formula_text', 'sort_order',
         'billing_amount', 'billing_overridden', 'price_source', 'price_override_reason', 'requested_by', 'created_by',
     ];
 
@@ -70,6 +70,7 @@ class JobOrderItem extends BaseModel
             'fee_pct' => 'decimal:2',
             'discount_pct' => 'decimal:2',
             'dock_days_excluded' => 'integer',
+            'sort_order' => 'integer',
             'formula_params' => 'array',
             'billing_amount' => 'decimal:2',
             'billing_overridden' => 'boolean',
@@ -87,7 +88,7 @@ class JobOrderItem extends BaseModel
             ->logOnly([
                 'job_order_id', 'service_item_id', 'category_id', 'description', 'source', 'service_date', 'qty', 'unit_price',
                 'cost', 'cost_currency', 'cost_original', 'exchange_rate', 'fee_pct', 'discount_pct', 'handling_fee_mode',
-                'crew_name', 'dock_days_excluded', 'formula_params', 'formula_text',
+                'crew_name', 'dock_days_excluded', 'formula_params', 'formula_text', 'sort_order',
                 'billing_amount', 'billing_overridden', 'price_source', 'price_override_reason', 'requested_by', 'created_by',
             ])
             ->logOnlyDirty()

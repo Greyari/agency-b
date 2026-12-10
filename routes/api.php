@@ -26,21 +26,22 @@ use App\Http\Controllers\Api\AgencyVesselController;
 use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BankAccountController;
+use App\Http\Controllers\Api\BillingSheetSyncController;
 use App\Http\Controllers\Api\ClientController;
 use App\Http\Controllers\Api\CompanyProfileController;
 use App\Http\Controllers\Api\DashboardController;
-use App\Http\Controllers\Api\ExecutiveDashboardController;
 use App\Http\Controllers\Api\ExportController;
 use App\Http\Controllers\Api\HealthController;
 use App\Http\Controllers\Api\InvoiceActivityController;
 use App\Http\Controllers\Api\InvoiceController;
 use App\Http\Controllers\Api\InvoiceLineCategoryController;
+use App\Http\Controllers\Api\InvoicePaymentController;
 use App\Http\Controllers\Api\JobOrderController;
+use App\Http\Controllers\Api\JobOrderCrewController;
 use App\Http\Controllers\Api\JobOrderItemAttachmentController;
 use App\Http\Controllers\Api\JobOrderItemController;
 use App\Http\Controllers\Api\PermissionController;
 use App\Http\Controllers\Api\QuotationController;
-use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\ServiceItemController;
 use App\Http\Controllers\Api\ServiceItemPriceController;
 use App\Http\Controllers\Api\SessionController;
@@ -94,7 +95,6 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
     Route::middleware(['auth:api', 'session.touch', 'password.changed'])->group(function () {
 
         Route::get('dashboard', [DashboardController::class, 'index']);
-        Route::get('dashboard/executive', [ExecutiveDashboardController::class, 'index'])->middleware('can_do:reports.view');
 
         /* ── Clients (local) ──────────────────────────────────────────────── */
         Route::get('clients', [ClientController::class, 'index']);
@@ -117,12 +117,22 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
             Route::post('{jobOrder}/follow-ups', [JobOrderController::class, 'addFollowUp'])->whereUuid('jobOrder')->middleware('can_do:joborders.manage');
             Route::delete('{jobOrder}', [JobOrderController::class, 'destroy'])->whereUuid('jobOrder')->middleware('can_do:joborders.delete');
 
-            /* ── Job sheet (B5) ───────────────────────────────────────────── */
+            /* ── Job sheet & crew roster ─────────────────────────────────── */
             // Everyone reads it. Adding needs jobitems.create; the item PUT (below) is open to anyone who holds either field
             // group and the controller decides, key by key, which of them a caller may send (JobOrderItemController::assertGroups).
             Route::get('{jobOrder}/items', [JobOrderItemController::class, 'index'])->whereUuid('jobOrder');
             Route::post('{jobOrder}/items', [JobOrderItemController::class, 'store'])->whereUuid('jobOrder')->middleware('can_do:jobitems.create');
+            Route::put('{jobOrder}/items/reorder', [JobOrderItemController::class, 'reorder'])->whereUuid('jobOrder')->middleware('can_do:jobitems.create');
+
+            Route::get('{jobOrder}/crew', [JobOrderCrewController::class, 'index'])->whereUuid('jobOrder');
+            Route::post('{jobOrder}/crew', [JobOrderCrewController::class, 'store'])->whereUuid('jobOrder')->middleware('can_do:jobitems.create');
+
+            Route::post('{jobOrder}/sync-billing-sheet', [BillingSheetSyncController::class, 'sync'])->whereUuid('jobOrder')->middleware('can_do:invoices.manage');
+            Route::get('{jobOrder}/billing-diff', [BillingSheetSyncController::class, 'diff'])->whereUuid('jobOrder');
         });
+
+        Route::put('job-order-crew/{crew}', [JobOrderCrewController::class, 'update'])->whereUuid('crew')->middleware('can_do:jobitems.create');
+        Route::delete('job-order-crew/{crew}', [JobOrderCrewController::class, 'destroy'])->whereUuid('crew')->middleware('can_do:jobitems.create');
 
         Route::put('job-order-items/{jobOrderItem}', [JobOrderItemController::class, 'update'])->whereUuid('jobOrderItem');
         Route::delete('job-order-items/{jobOrderItem}', [JobOrderItemController::class, 'destroy'])->whereUuid('jobOrderItem')->middleware('can_do:jobitems.create');
@@ -145,6 +155,9 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::post('invoices/{invoice}/issue', [InvoiceController::class, 'issue'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
         Route::post('invoices/{invoice}/mark-paid', [InvoiceController::class, 'markPaid'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
         Route::post('invoices/{invoice}/revise', [InvoiceController::class, 'revise'])->whereUuid('invoice')->middleware('can_do:invoices.revise');
+        Route::get('invoices/{invoice}/payments', [InvoicePaymentController::class, 'index'])->whereUuid('invoice');
+        Route::post('invoices/{invoice}/payments', [InvoicePaymentController::class, 'store'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
+        Route::delete('invoice-payments/{payment}', [InvoicePaymentController::class, 'destroy'])->whereUuid('payment')->middleware('can_do:invoices.issue');
 
         /* ── Billing settings ─────────────────────────────────────────────── */
         // Printed on every invoice, so every role reads them (Finance sees which account an issue will use); writing is settings.billing.
@@ -155,12 +168,9 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::get('settings/company-profile', [CompanyProfileController::class, 'show']);
         Route::put('settings/company-profile', [CompanyProfileController::class, 'update'])->middleware('can_do:settings.billing');
 
-        /* ── Revenue & Profit report ──────────────────────────────────────── */
-        Route::get('reports/revenue', [ReportController::class, 'revenue'])->middleware('can_do:reports.view');
-        Route::get('reports/profit', [ReportController::class, 'profit'])->middleware('can_do:reports.view');
-
         /* ── Local vessel registry ────────────────────────────────────────── */
         Route::get('vessels', [AgencyVesselController::class, 'index']);
+        Route::get('vessels/{vessel}/history', [AgencyVesselController::class, 'history'])->whereUuid('vessel');
         Route::post('vessels', [AgencyVesselController::class, 'store'])->middleware('can_do:vessels.create');
         Route::put('vessels/{id}', [AgencyVesselController::class, 'update'])->middleware('can_do:vessels.manage');
         Route::delete('vessels/{id}', [AgencyVesselController::class, 'destroy'])->middleware('can_do:vessels.manage');

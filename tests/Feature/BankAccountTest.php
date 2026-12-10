@@ -14,13 +14,13 @@ use Illuminate\Testing\TestResponse;
 use Laravel\Passport\Passport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Activitylog\Models\Activity;
-use Tests\Concerns\BuildsReportData;
+use Tests\Concerns\BuildsInvoices;
 use Tests\TestCase;
 
 /** The accounts an invoice is paid into (spec §4.4): one default per currency, and the default is what an issue takes. */
 final class BankAccountTest extends TestCase
 {
-    use BuildsReportData;
+    use BuildsInvoices;
     use RefreshDatabase;
 
     private User $admin;

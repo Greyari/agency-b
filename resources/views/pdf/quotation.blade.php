@@ -182,15 +182,15 @@
     <table class="q-table tug-table">
         <thead>
             <tr>
-                <th rowspan="2">GT Range</th>
+                <th rowspan="2">GR (Gross Ton) Range</th>
                 <th colspan="2">Foreign Vessel</th>
                 <th colspan="2">Domestic Vessel</th>
             </tr>
             <tr>
                 <th>Fixed (IDR/hr)</th>
-                <th>Variable (IDR/GT/hr)</th>
+                <th>Variable (IDR/GR/hr)</th>
                 <th>Fixed (IDR/hr)</th>
-                <th>Variable (IDR/GT/hr)</th>
+                <th>Variable (IDR/GR/hr)</th>
             </tr>
         </thead>
         <tbody>

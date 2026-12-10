@@ -10,13 +10,13 @@ use Illuminate\Support\Facades\DB;
 use Laravel\Passport\Passport;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Activitylog\Models\Activity;
-use Tests\Concerns\BuildsReportData;
+use Tests\Concerns\BuildsInvoices;
 use Tests\TestCase;
 
 /** The company printed at the top of every invoice (app_settings `company_profile`): read by everyone, written by settings.billing. */
 final class CompanyProfileTest extends TestCase
 {
-    use BuildsReportData;
+    use BuildsInvoices;
     use RefreshDatabase;
 
     private User $admin;

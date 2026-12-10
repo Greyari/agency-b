@@ -30,8 +30,11 @@ class ServiceItem extends BaseModel
     // 1. KONFIGURASI ATRIBUT, CASTING & AUDIT (ATTRIBUTES, CASTS & AUDIT)
     // ============================================================================
 
+    /** Daftar seksi resmi katalog pada General Quotation PDF (`I`, `II`, `III`). */
+    public const QUOTATION_SECTIONS = ['I', 'II', 'III'];
+
     /** @var list<string> */
-    protected $fillable = ['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'formula_config', 'is_active'];
+    protected $fillable = ['category_id', 'quotation_section', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'formula_config', 'is_active'];
 
     /**
      * Konversi tipe data atribut otomatis.
@@ -56,7 +59,7 @@ class ServiceItem extends BaseModel
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['category_id', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'formula_config', 'is_active'])
+            ->logOnly(['category_id', 'quotation_section', 'code', 'name', 'pricing_type', 'unit', 'default_fee_pct', 'formula_config', 'is_active'])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName(Audit::DATA)

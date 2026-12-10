@@ -339,6 +339,30 @@
                 </table>
             </td>
         </tr>
+        @if (filled($paidAmount ?? null) && filled($balanceDue ?? null))
+            <tr class="advance-row">
+                <td colspan="3" class="center">Paid</td>
+                <td class="col-amt">
+                    <table class="amt-inner">
+                        <tr>
+                            <td class="ccy">{{ $currency }}</td>
+                            <td class="val">-{{ $paidAmount }}</td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+            <tr class="grand-total">
+                <td colspan="3" class="center">BALANCE DUE</td>
+                <td class="col-amt">
+                    <table class="amt-inner">
+                        <tr>
+                            <td class="ccy strong">{{ $currency }}</td>
+                            <td class="val strong">{{ $balanceDue }}</td>
+                        </tr>
+                    </table>
+                </td>
+            </tr>
+        @endif
     </tbody>
 </table>
 

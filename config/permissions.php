@@ -55,7 +55,6 @@ return [
         'invoices.issue' => ['group' => 'Finance', 'label' => 'Issue invoices and mark them paid', 'roles' => ['Admin', 'Finance']],
         'invoices.revise' => ['group' => 'Finance', 'label' => 'Revise issued invoices', 'roles' => ['Admin', 'Finance']],
         'attachments.manage' => ['group' => 'Finance', 'label' => 'Upload and delete job sheet attachments', 'roles' => ['Admin', 'Ops', 'Finance', 'PR']],
-        'reports.view' => ['group' => 'Finance', 'label' => 'View revenue, profit and executive reports', 'roles' => ['Admin', 'Finance']],
         'jobitems.price' => ['group' => 'Finance', 'label' => 'Enter cost and change prices on job sheet items', 'roles' => ['Admin', 'Finance']],
         'costs.view' => ['group' => 'Finance', 'label' => 'See cost, fee, margin and profit', 'roles' => ['Admin', 'Finance']],
 

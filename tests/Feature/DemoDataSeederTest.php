@@ -11,7 +11,9 @@ use App\Models\FollowUp;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\InvoiceLineCategory;
+use App\Models\InvoicePayment;
 use App\Models\JobOrder;
+use App\Models\JobOrderCrew;
 use App\Models\JobOrderItem;
 use App\Models\JobOrderItemAttachment;
 use App\Models\ServiceItem;
@@ -32,17 +34,19 @@ use Tests\TestCase;
  * Class DemoDataSeederTest
  * ============================================================================
  * Deskripsi: Memverifikasi bahwa `DatabaseSeeder` dan `DemoDataSeeder` mengisi
- *            data operasional nyata PT. Awak Samudera Transportasi Fase 3
- *            (tug+barge, 4 rumus tarif maritim, FX IDR->USD, `separate_line`
- *            handling fee, diskon klien 5%, invoice `proforma` & `advance_deduction`)
- *            secara idempoten di non-produksi serta melewatinya di produksi.
+ *            data operasional nyata PT. Awak Samudera Transportasi Fase 3 & 5
+ *            (tautan kapal->perusahaan `default_client_id`, status `appointed`,
+ *            roster kru `job_order_crew`, `quotation_section` I/II/III, `sort_order`
+ *            item job sheet, tug+barge, 4 rumus tarif maritim, FX IDR->USD,
+ *            `separate_line`, diskon 5%, `proforma` + `advance_deduction`, serta
+ *            cicilan `invoice_payments`) secara idempoten dan non-aktif di produksi.
  * ============================================================================
  */
 final class DemoDataSeederTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_database_seeder_populates_real_ast_phase3_modules_idempotently(): void
+    public function test_database_seeder_populates_real_ast_phase5_modules_idempotently(): void
     {
         Storage::fake(AttachmentStorage::diskName());
 
@@ -76,14 +80,22 @@ final class DemoDataSeederTest extends TestCase
         $this->assertSame(3, BankAccount::count());
         $this->assertSame(5, Client::count());
         $this->assertSame(8, AgencyVessel::count());
+        $this->assertSame(8, AgencyVessel::whereNotNull('default_client_id')->count());
         $this->assertSame(16, InvoiceLineCategory::count());
         $this->assertSame(56, ServiceItem::count());
+        $this->assertSame(14, ServiceItem::where('quotation_section', 'I')->count());
+        $this->assertSame(32, ServiceItem::where('quotation_section', 'II')->count());
+        $this->assertSame(10, ServiceItem::where('quotation_section', 'III')->count());
         $this->assertGreaterThanOrEqual(70, ServiceItemPrice::count());
-        $this->assertSame(8, JobOrder::count());
-        $this->assertSame(9, FollowUp::count());
+        $this->assertSame(9, JobOrder::count());
+        $this->assertSame(1, JobOrder::where('status', 'appointed')->whereNotNull('appointed_at')->count());
+        $this->assertSame(10, FollowUp::count());
+        $this->assertSame(8, JobOrderCrew::count());
         $this->assertGreaterThan(30, JobOrderItem::count());
+        $this->assertGreaterThan(20, JobOrderItem::where('sort_order', '>', 0)->count());
         $this->assertSame(2, JobOrderItemAttachment::count());
         $this->assertSame(7, Invoice::count());
+        $this->assertSame(6, InvoicePayment::count());
         $this->assertGreaterThan(0, Activity::count());
 
         // 4 rumus tarif maritim, tug+barge, diskon 5%, FX, handling_fee, proforma & advance_deduction
@@ -95,7 +107,7 @@ final class DemoDataSeederTest extends TestCase
 
         $this->assertDatabaseHas('clients', ['name' => 'JASA MERIN (MALAYSIA) SDN BHD', 'default_discount_pct' => 5.00]);
         $this->assertDatabaseHas('agency_vessels', ['name' => 'KEYFIELD JOYFUL', 'ex_vessel_name' => 'ASL VOYAGER']);
-        $this->assertSame(4, JobOrder::whereNotNull('secondary_vessel_id')->count());
+        $this->assertSame(5, JobOrder::whereNotNull('secondary_vessel_id')->count());
         $this->assertSame(2, Invoice::where('type', 'proforma')->count());
         $this->assertSame(1, Invoice::whereNotNull('less_proforma_id')->whereNotNull('advance_deduction')->count());
         $this->assertSame(2, InvoiceLine::where('line_kind', 'handling_fee')->count());
@@ -109,6 +121,22 @@ final class DemoDataSeederTest extends TestCase
             $this->assertGreaterThan(0, Invoice::where('status', $status)->count(), "Missing invoice status: {$status}");
         }
 
+        // Verifikasi cicilan 50%+50%, 3 termin, dan pembayaran parsial pada invoice
+        $paidTwoPart = Invoice::with(['lines', 'payments'])->where('status', 'paid')->where('notes', 'like', '%50% + 50% installments%')->firstOrFail();
+        $this->assertSame(2, $paidTwoPart->payments->count());
+        $this->assertSame($paidTwoPart->total, $paidTwoPart->paid_amount);
+        $this->assertSame('0.00', $paidTwoPart->balance_due);
+
+        $paidThreePart = Invoice::with(['lines', 'payments'])->where('status', 'paid')->whereNotNull('less_proforma_id')->firstOrFail();
+        $this->assertSame(3, $paidThreePart->payments->count());
+        $this->assertSame($paidThreePart->total, $paidThreePart->paid_amount);
+        $this->assertSame('0.00', $paidThreePart->balance_due);
+
+        $partialSent = Invoice::with(['lines', 'payments'])->where('status', 'sent')->whereHas('payments')->firstOrFail();
+        $this->assertSame(1, $partialSent->payments->count());
+        $this->assertGreaterThan(0.0, (float) $partialSent->paid_amount);
+        $this->assertGreaterThan(0.0, (float) $partialSent->balance_due);
+
         // Jalankan ulang untuk membuktikan idempotensi
         $this->seed(DatabaseSeeder::class);
 
@@ -116,11 +144,13 @@ final class DemoDataSeederTest extends TestCase
         $this->assertSame(5, Client::count());
         $this->assertSame(8, AgencyVessel::count());
         $this->assertSame(56, ServiceItem::count());
-        $this->assertSame(8, JobOrder::count());
+        $this->assertSame(9, JobOrder::count());
+        $this->assertSame(8, JobOrderCrew::count());
         $this->assertSame(7, Invoice::count());
+        $this->assertSame(6, InvoicePayment::count());
     }
 
-    public function test_seeded_data_powers_dashboard_reports_and_audit_endpoints(): void
+    public function test_seeded_data_powers_dashboard_and_phase5_endpoints(): void
     {
         Storage::fake(AttachmentStorage::diskName());
 
@@ -129,28 +159,38 @@ final class DemoDataSeederTest extends TestCase
         $admin = User::where('email', 'admin@agency.local')->firstOrFail();
         Passport::actingAs($admin);
 
-        // uninvoiced=2 (Macdow 5 hanya punya draft proforma, Yew Choon belum ditagih)
-        // unpaidInvoices=2 (Mercury additional rev1 sent, Jasa Merin sent; issued proforma Mercury tidak dihitung)
+        // enquiries=1 (Mercury 5/PB-11), appointed=1 (Yew Choon upcoming), ongoing=1 (Keyfield Joyful)
+        // uninvoiced=2 (Macdow 5 hanya punya draft proforma, Yew Choon departed belum ditagih)
+        // unpaidInvoices=2 (Mercury additional rev1 sent, Jasa Merin sent + partial payment)
         // draftInvoices=1 (Macdow 5 draft proforma)
         $this->getJson('/api/v1/dashboard')
             ->assertOk()
             ->assertJsonPath('enquiries', 1)
+            ->assertJsonPath('appointed', 1)
             ->assertJsonPath('ongoing', 1)
             ->assertJsonPath('uninvoiced', 2)
             ->assertJsonPath('unpaidInvoices', 2)
             ->assertJsonPath('draftInvoices', 1);
 
-        $exec = $this->getJson('/api/v1/dashboard/executive')->assertOk()->json();
-        $this->assertSame(2, $exec['activeJobOrders']);
-        $this->assertSame(2, $exec['unpaidInvoices']);
-        $this->assertNotEmpty($exec['profitPerMonth']);
+        $vessel = AgencyVessel::where('name', 'KEYFIELD JOYFUL')->firstOrFail();
+        $history = $this->getJson("/api/v1/vessels/{$vessel->id}/history")->assertOk()->json('data');
+        $this->assertSame($vessel->default_client_id, $history['vessel']['default_client_id']);
+        $this->assertNotEmpty($history['job_orders']);
+        $this->assertGreaterThanOrEqual(2, $history['summary']['total_calls']);
 
-        $revenue = $this->getJson('/api/v1/reports/revenue')->assertOk()->json();
-        $this->assertNotEmpty($revenue['byCurrency']);
-        $this->assertNotEmpty($revenue['byClient']);
+        $ongoingJo = JobOrder::where('status', 'ongoing')->firstOrFail();
+        $crew = $this->getJson("/api/v1/job-orders/{$ongoingJo->id}/crew")->assertOk()->json('data');
+        $this->assertCount(3, $crew);
 
-        $profit = $this->getJson('/api/v1/reports/profit')->assertOk()->json();
-        $this->assertNotEmpty($profit['data']);
+        $partialInvoice = Invoice::where('status', 'sent')->whereHas('payments')->firstOrFail();
+        $payments = $this->getJson("/api/v1/invoices/{$partialInvoice->id}/payments")->assertOk()->json();
+        $this->assertCount(1, $payments['data']);
+        $this->assertGreaterThan(0.0, (float) $payments['meta']['paid_amount']);
+        $this->assertGreaterThan(0.0, (float) $payments['meta']['balance_due']);
+
+        $this->get('/api/v1/quotation/pdf?currency=USD')
+            ->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf');
 
         $audit = $this->getJson('/api/v1/audit/logs')->assertOk()->json();
         $this->assertNotEmpty($audit['data']);

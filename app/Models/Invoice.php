@@ -72,10 +72,10 @@ class Invoice extends BaseModel
     ];
 
     /** @var list<string> */
-    protected $hidden = ['issue_snapshot', 'lines_sum'];
+    protected $hidden = ['issue_snapshot', 'lines_sum', 'payments_sum'];
 
-    /** `subtotal` & `total` read `lines`/`lines_sum` (`total` = net after `advance_deduction`); `billed_to` reads jobOrder. */
-    protected $appends = ['display_number', 'subtotal', 'total', 'billed_to'];
+    /** `subtotal` & `total` read `lines`/`lines_sum` (`total` = net after `advance_deduction`); `paid_amount` & `balance_due` read `payments`/`payments_sum`. */
+    protected $appends = ['display_number', 'subtotal', 'total', 'paid_amount', 'balance_due', 'billed_to'];
 
     /**
      * Konversi tipe data atribut otomatis.
@@ -198,6 +198,16 @@ class Invoice extends BaseModel
         return $this->type === 'proforma';
     }
 
+    /**
+     * Daftar catatan cicilan / pelunasan invoice ini berurutan kronologis.
+     *
+     * @return HasMany<InvoicePayment, $this>
+     */
+    public function payments(): HasMany
+    {
+        return $this->hasMany(InvoicePayment::class)->orderBy('payment_date')->orderBy('created_at')->orderBy('id');
+    }
+
     // ============================================================================
     // 4. QUERY SCOPES (SCOPES)
     // ============================================================================
@@ -276,6 +286,32 @@ class Invoice extends BaseModel
             $advance = $this->advance_deduction === null ? Money::of(0) : Money::of($this->advance_deduction);
 
             return Money::format($gross->minus($advance)->toScale(2, RoundingMode::HalfUp));
+        });
+    }
+
+    /**
+     * Total pembayaran cicilan yang telah tercatat pada `invoice_payments`.
+     *
+     * @return Attribute<string, never>
+     */
+    protected function paidAmount(): Attribute
+    {
+        return Attribute::get(fn (): string => Money::format(array_key_exists('payments_sum', $this->attributes)
+            ? Money::of($this->attributes['payments_sum'] ?? 0)
+            : Money::sum($this->payments->pluck('amount'))));
+    }
+
+    /**
+     * Sisa saldo tagihan terhutang (`max(0, total - paid_amount)`).
+     *
+     * @return Attribute<string, never>
+     */
+    protected function balanceDue(): Attribute
+    {
+        return Attribute::get(function (): string {
+            $due = Money::of($this->total)->minus(Money::of($this->paid_amount));
+
+            return Money::format($due->isPositive() ? $due : Money::of(0));
         });
     }
 

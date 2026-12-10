@@ -9,7 +9,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Laravel\Passport\Passport;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\Concerns\BuildsReportData;
+use Tests\Concerns\BuildsInvoices;
 use Tests\TestCase;
 
 /**
@@ -18,7 +18,7 @@ use Tests\TestCase;
  */
 final class BillingSummaryTest extends TestCase
 {
-    use BuildsReportData;
+    use BuildsInvoices;
     use RefreshDatabase;
 
     private JobOrder $jo;

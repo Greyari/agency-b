@@ -9,7 +9,9 @@ use App\Models\BankAccount;
 use App\Models\Client;
 use App\Models\Invoice;
 use App\Models\InvoiceLineCategory;
+use App\Models\InvoicePayment;
 use App\Models\JobOrder;
+use App\Models\JobOrderCrew;
 use App\Models\JobOrderItem;
 use App\Models\JobOrderItemAttachment;
 use App\Models\ServiceItem;
@@ -47,7 +49,6 @@ class RoleAccessMatrixTest extends TestCase
     /** [HTTP method, URI under /api/v1, roles allowed through] */
     private const RULES = [
         ['GET', 'dashboard', self::ALL],
-        ['GET', 'dashboard/executive', self::FINANCE],
 
         ['GET', 'clients', self::ALL],
         ['POST', 'clients', self::OPS],
@@ -69,6 +70,13 @@ class RoleAccessMatrixTest extends TestCase
         // controller's rule (JobSheetAccessTest), not the route's.
         ['GET', 'job-orders/{jobOrder}/items', self::ALL],
         ['POST', 'job-orders/{jobOrder}/items', ['Admin', 'Ops', 'PR']],
+        ['PUT', 'job-orders/{jobOrder}/items/reorder', ['Admin', 'Ops', 'PR']],
+        ['GET', 'job-orders/{jobOrder}/crew', self::ALL],
+        ['POST', 'job-orders/{jobOrder}/crew', ['Admin', 'Ops', 'PR']],
+        ['PUT', 'job-order-crew/{crew}', ['Admin', 'Ops', 'PR']],
+        ['DELETE', 'job-order-crew/{crew}', ['Admin', 'Ops', 'PR']],
+        ['POST', 'job-orders/{jobOrder}/sync-billing-sheet', self::FINANCE],
+        ['GET', 'job-orders/{jobOrder}/billing-diff', self::ALL],
         ['PUT', 'job-order-items/{jobOrderItem}', self::ALL],
         ['DELETE', 'job-order-items/{jobOrderItem}', ['Admin', 'Ops', 'PR']],
         ['POST', 'job-order-items/{jobOrderItem}/attachments', self::ALL],
@@ -87,9 +95,9 @@ class RoleAccessMatrixTest extends TestCase
         ['POST', 'invoices/{invoice}/issue', self::FINANCE],
         ['POST', 'invoices/{invoice}/mark-paid', self::FINANCE],
         ['POST', 'invoices/{invoice}/revise', self::FINANCE],
-
-        ['GET', 'reports/revenue', self::FINANCE],
-        ['GET', 'reports/profit', self::FINANCE],
+        ['GET', 'invoices/{invoice}/payments', self::ALL],
+        ['POST', 'invoices/{invoice}/payments', self::FINANCE],
+        ['DELETE', 'invoice-payments/{payment}', self::FINANCE],
 
         // Bank accounts and the company profile are printed on every invoice, so every role reads them; writing is settings.billing.
         ['GET', 'bank-accounts', self::ALL],
@@ -100,6 +108,7 @@ class RoleAccessMatrixTest extends TestCase
         ['PUT', 'settings/company-profile', self::ADMIN],
 
         ['GET', 'vessels', self::ALL],
+        ['GET', 'vessels/{vessel}/history', self::ALL],
         ['POST', 'vessels', self::OPS],
         ['PUT', 'vessels/{vessel}', self::ADMIN],
         ['DELETE', 'vessels/{vessel}', self::ADMIN],
@@ -238,7 +247,9 @@ class RoleAccessMatrixTest extends TestCase
         $client = Client::create(['name' => 'Fx Client '.Str::random(8)]);
         $vessel = AgencyVessel::create(['name' => 'Fx Vessel '.Str::random(8)]);
         $call = JobOrder::create(['agency_vessel_id' => $vessel->id, 'vessel_name' => $vessel->name, 'status' => 'ongoing']);
+        $crew = JobOrderCrew::create(['job_order_id' => $call->id, 'name' => 'Fx Crew']);
         $invoice = Invoice::create(['job_order_id' => $call->id, 'type' => 'pre_departure', 'status' => 'draft', 'currency' => 'USD']);
+        $payment = InvoicePayment::create(['invoice_id' => $invoice->id, 'payment_date' => '2026-03-15', 'amount' => '10.00']);
         $category = InvoiceLineCategory::create(['name' => 'Fx Category '.Str::random(6)]);
         $item = ServiceItem::create(['category_id' => $category->id, 'code' => 'FX-'.Str::upper(Str::random(6)), 'name' => 'Fx Item', 'pricing_type' => 'fixed_unit']);
         $price = ServiceItemPrice::create(['service_item_id' => $item->id, 'currency' => 'USD', 'unit_price' => 10, 'valid_from' => '2026-01-01']);
@@ -256,7 +267,9 @@ class RoleAccessMatrixTest extends TestCase
             '{client}' => $client->id,
             '{vessel}' => $vessel->id,
             '{jobOrder}' => $call->id,
+            '{crew}' => $crew->id,
             '{invoice}' => $invoice->id,
+            '{payment}' => $payment->id,
             '{category}' => $category->id,
             '{item}' => $item->id,
             '{price}' => $price->id,

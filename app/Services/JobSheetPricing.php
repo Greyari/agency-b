@@ -83,6 +83,10 @@ class JobSheetPricing
         }
 
         $discountPct = $context['discount_pct'] ?? null;
+        $params = is_array($context['params'] ?? null) ? $context['params'] : [];
+        $deductionRaw = $params['deduction_amount'] ?? null;
+        $deductionNote = is_string($params['deduction_note'] ?? null) ? trim($params['deduction_note']) : '';
+        $currency = (string) ($context['currency'] ?? 'USD');
 
         if ($type === ServicePricingType::FixedUnit) {
             $billing = $this->fixed($context['qty'] ?? null, $context['unit_price'] ?? null, $discountPct);
@@ -92,10 +96,22 @@ class JobSheetPricing
                 $formula = sprintf(
                     '%s x %s %s (after disc. %s%%)',
                     rtrim(rtrim((string) ($context['qty'] ?? '1'), '0'), '.'),
-                    (string) ($context['currency'] ?? 'USD'),
+                    $currency,
                     number_format((float) $context['unit_price'], 2, '.', ','),
                     rtrim(rtrim((string) $discountPct, '0'), '.'),
                 );
+            }
+
+            if ($billing !== null && $deductionRaw !== null && is_numeric($deductionRaw) && BigDecimal::of((string) $deductionRaw)->isPositive()) {
+                $deduction = BigDecimal::of((string) $deductionRaw)->toScale(2, RoundingMode::HalfUp);
+                $net = BigDecimal::of($billing)->minus($deduction);
+                $billing = (string) ($net->isNegative() ? BigDecimal::zero()->toScale(2) : $net);
+                $formula = trim(($formula ? $formula.' ' : '').sprintf(
+                    '- %s %s (%s)',
+                    $currency,
+                    number_format((float) (string) $deduction, 2, '.', ','),
+                    $deductionNote !== '' ? $deductionNote : 'deduction',
+                ));
             }
 
             return ['billing_amount' => $billing, 'formula_text' => $formula];
@@ -108,7 +124,6 @@ class JobSheetPricing
             $costOriginal = $context['cost_original'] ?? null;
             $costCurrency = $context['cost_currency'] ?? null;
             $exchangeRate = $context['exchange_rate'] ?? null;
-            $currency = (string) ($context['currency'] ?? 'USD');
 
             if ($costOriginal !== null && $costCurrency !== null && $costCurrency !== $currency && $exchangeRate !== null && BigDecimal::of($exchangeRate)->isPositive() && ($context['cost'] ?? null) !== null) {
                 $formula = sprintf(
@@ -119,6 +134,18 @@ class JobSheetPricing
                     $currency,
                     number_format((float) $context['cost'], 2, '.', ','),
                 );
+            }
+
+            if ($billing !== null && $deductionRaw !== null && is_numeric($deductionRaw) && BigDecimal::of((string) $deductionRaw)->isPositive()) {
+                $deduction = BigDecimal::of((string) $deductionRaw)->toScale(2, RoundingMode::HalfUp);
+                $net = BigDecimal::of($billing)->minus($deduction);
+                $billing = (string) ($net->isNegative() ? BigDecimal::zero()->toScale(2) : $net);
+                $formula = trim(($formula ? $formula.' ' : '').sprintf(
+                    '- %s %s (%s)',
+                    $currency,
+                    number_format((float) (string) $deduction, 2, '.', ','),
+                    $deductionNote !== '' ? $deductionNote : 'deduction',
+                ));
             }
 
             return ['billing_amount' => $billing, 'formula_text' => $formula];

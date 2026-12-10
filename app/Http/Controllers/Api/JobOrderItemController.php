@@ -10,6 +10,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Invoice;
 use App\Models\InvoiceLine;
 use App\Models\JobOrder;
+use App\Models\JobOrderCrew;
 use App\Models\JobOrderItem;
 use App\Models\ServiceItem;
 use App\Models\User;
@@ -61,7 +62,7 @@ class JobOrderItemController extends Controller
     // ============================================================================
 
     /** Field kelompok pekerjaan (butuh kapabilitas `jobitems.create`). */
-    private const WORK_KEYS = ['description', 'categoryId', 'source', 'serviceDate', 'qty', 'crewName', 'dockDaysExcluded'];
+    private const WORK_KEYS = ['description', 'categoryId', 'source', 'serviceDate', 'qty', 'crewName', 'crewNames', 'crewIds', 'dockDaysExcluded'];
 
     /** Field kelompok harga & biaya (butuh kapabilitas `jobitems.price`). */
     private const PRICE_KEYS = [
@@ -110,7 +111,7 @@ class JobOrderItemController extends Controller
 
         $items = $jobOrder->items()
             ->with(self::RELATIONS)
-            ->orderBy('service_date')->orderBy('created_at')->orderBy('id')
+            ->orderBy('sort_order')->orderBy('service_date')->orderBy('created_at')->orderBy('id')
             ->get();
 
         $billing = BigDecimal::zero();
@@ -151,8 +152,8 @@ class JobOrderItemController extends Controller
         $validated = $this->validated($this->candidate($input, ['serviceItemId', 'formulaParams', ...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: true);
         $user = $request->user();
 
-        // [Tahap 2] Kunci job order & shared-lock item katalog, ambil quote, lalu hitung & simpan
-        $item = DB::transaction(function () use ($jobOrder, $validated, $user) {
+        // [Tahap 2] Kunci job order & shared-lock item katalog, ambil quote, lalu hitung & simpan (tunggal atau batch kru)
+        $created = DB::transaction(function () use ($jobOrder, $validated, $user) {
             // The job order row first: its currency prices this item, and changing the currency or deleting the job order
             // takes the same lock, so neither can slip in between the quote and the insert.
             $order = JobOrder::with(['vessel', 'secondaryVessel'])->whereKey($jobOrder->id)->lockForUpdate()->firstOrFail();
@@ -189,6 +190,33 @@ class JobOrderItemController extends Controller
             ];
             $state = $this->applyPrices($type, $state, $this->priceInput($validated), $order, $catalogItem);
 
+            $batchCrew = $this->resolveBatchCrewNames($order, $validated);
+            $nextSort = ((int) ($order->items()->max('sort_order') ?? -1)) + 1;
+
+            if ($batchCrew !== []) {
+                $rows = [];
+
+                foreach ($batchCrew as $crewName) {
+                    $item = new JobOrderItem([
+                        ...$state,
+                        'job_order_id' => $order->id,
+                        'service_item_id' => $catalogItem?->id,
+                        'category_id' => $validated['categoryId'] ?? $catalogItem->category_id,
+                        'description' => $validated['description'] ?? $catalogItem->name,
+                        'source' => $validated['source'],
+                        'service_date' => $validated['serviceDate'],
+                        'crew_name' => $crewName,
+                        'sort_order' => $nextSort++,
+                        'requested_by' => $user?->id,
+                        'created_by' => $user?->id,
+                    ]);
+                    $item->save();
+                    $rows[] = $item;
+                }
+
+                return $rows;
+            }
+
             $item = new JobOrderItem([
                 ...$state,
                 'job_order_id' => $order->id,
@@ -198,6 +226,7 @@ class JobOrderItemController extends Controller
                 'source' => $validated['source'],
                 'service_date' => $validated['serviceDate'],
                 'crew_name' => $validated['crewName'] ?? null,
+                'sort_order' => $nextSort,
                 'requested_by' => $user?->id,
                 'created_by' => $user?->id,
             ]);
@@ -206,7 +235,15 @@ class JobOrderItemController extends Controller
             return $item;
         });
 
-        return response()->json(['data' => $this->present($item, $this->canSeeCosts($request), $request->user())], 201);
+        $canSeeCosts = $this->canSeeCosts($request);
+
+        if (is_array($created)) {
+            return response()->json([
+                'data' => array_map(fn (JobOrderItem $item) => $this->present($item, $canSeeCosts, $user), $created),
+            ], 201);
+        }
+
+        return response()->json(['data' => $this->present($created, $canSeeCosts, $user)], 201);
     }
 
     /**
@@ -333,6 +370,96 @@ class JobOrderItemController extends Controller
         return response()->noContent();
     }
 
+    /**
+     * Mengatur ulang urutan baris item job sheet secara permanen (`PUT /job-orders/{jobOrder}/items/reorder`).
+     *
+     * @param  Request  $request  Payload `{ orderedIds: uuid[] }`
+     * @param  JobOrder  $jobOrder  Job order induk
+     * @return JsonResponse Daftar item terbaru terurut (`index()`)
+     */
+    public function reorder(Request $request, JobOrder $jobOrder): JsonResponse
+    {
+        $data = $request->validate([
+            'orderedIds' => ['required', 'array', 'min:1', 'list'],
+            'orderedIds.*' => ['bail', 'required', 'uuid'],
+        ]);
+
+        DB::transaction(function () use ($jobOrder, $data): void {
+            $items = JobOrderItem::query()
+                ->where('job_order_id', $jobOrder->id)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            foreach ($data['orderedIds'] as $idx => $id) {
+                if (! $items->has($id)) {
+                    throw $this->invalid("orderedIds.{$idx}", 'This item does not belong to this job order.');
+                }
+            }
+
+            $pos = 0;
+
+            foreach ($data['orderedIds'] as $id) {
+                $item = $items->get($id);
+                if ((int) $item->sort_order !== $pos) {
+                    $item->update(['sort_order' => $pos]);
+                }
+                $pos++;
+            }
+
+            foreach ($items->except($data['orderedIds']) as $trailing) {
+                if ((int) $trailing->sort_order !== $pos) {
+                    $trailing->update(['sort_order' => $pos]);
+                }
+                $pos++;
+            }
+        });
+
+        return $this->index($request, $jobOrder);
+    }
+
+    /**
+     * Resolusi daftar nama kru untuk batch generation (`crewIds` dan/atau `crewNames`).
+     *
+     * @param  array<string, mixed>  $validated
+     * @return list<string>
+     */
+    private function resolveBatchCrewNames(JobOrder $order, array $validated): array
+    {
+        $names = [];
+        $crewIds = $validated['crewIds'] ?? [];
+
+        if (is_array($crewIds) && $crewIds !== []) {
+            $crewRows = JobOrderCrew::query()
+                ->where('job_order_id', $order->id)
+                ->whereIn('id', $crewIds)
+                ->get()
+                ->keyBy('id');
+
+            foreach ($crewIds as $idx => $crewId) {
+                $row = $crewRows->get($crewId);
+                if ($row === null) {
+                    throw $this->invalid("crewIds.{$idx}", 'This crew member is not on this job order.');
+                }
+                $names[] = $row->name;
+            }
+        }
+
+        $crewNames = $validated['crewNames'] ?? [];
+
+        if (is_array($crewNames)) {
+            foreach ($crewNames as $rawName) {
+                $trimmed = trim((string) $rawName);
+                if ($trimmed !== '') {
+                    $names[] = $trimmed;
+                }
+            }
+        }
+
+        return array_values(array_unique($names));
+    }
+
     // ============================================================================
     // 3. OTORISASI GRUP FIELD & VALIDASI INPUT (ACCESS & INPUT HELPERS)
     // ============================================================================
@@ -427,6 +554,10 @@ class JobOrderItemController extends Controller
             'serviceDate' => ['bail', 'required', 'date_format:Y-m-d', 'after_or_equal:'.self::EARLIEST, 'before_or_equal:'.self::LATEST],
             'qty' => ['bail', $creating ? 'nullable' : 'required', 'numeric', 'min:0.001', 'max:999999999.999', 'decimal:0,3'],
             'crewName' => ['nullable', 'string', 'max:120'],
+            'crewNames' => ['nullable', 'array', 'max:200'],
+            'crewNames.*' => ['required', 'string', 'max:120'],
+            'crewIds' => ['nullable', 'array', 'max:200'],
+            'crewIds.*' => ['bail', 'required', 'uuid'],
             'dockDaysExcluded' => ['nullable', 'integer', 'min:0', 'max:3650'],
             'formulaParams' => ['nullable', 'array'],
             'unitPrice' => $money,
@@ -441,7 +572,18 @@ class JobOrderItemController extends Controller
             'priceOverrideReason' => ['nullable', 'string', 'max:500'],
         ];
 
-        return Validator::make($candidate, $creating ? $rules : Arr::only($rules, array_keys($candidate)))->validate();
+        $validated = Validator::make($candidate, $creating ? $rules : Arr::only($rules, array_keys($candidate)))->validate();
+
+        // Validasi sub-kunci opsional secara terpisah agar parameter formula lain (days, trips, hours, ways, dll.) tetap utuh.
+        if (array_key_exists('formulaParams', $validated) && is_array($validated['formulaParams'])) {
+            Validator::make(['formulaParams' => $validated['formulaParams']], [
+                'formulaParams.multiplier_pct' => ['nullable', 'numeric', 'min:0', 'max:1000', 'decimal:0,2'],
+                'formulaParams.deduction_amount' => ['nullable', 'numeric', 'min:0', 'max:'.JobSheetPricing::MAX_AMOUNT, 'decimal:0,2'],
+                'formulaParams.deduction_note' => ['nullable', 'string', 'max:255'],
+            ])->validate();
+        }
+
+        return $validated;
     }
 
     /**

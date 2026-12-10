@@ -113,26 +113,30 @@ final class MaritimeTariff
             $periods = (string) ($ctx['qty'] ?? '1');
         }
 
-        $raw = $gt->multipliedBy($rate)->multipliedBy($periods);
+        $multiplierPct = $this->resolveMultiplier($params, $config);
+        $raw = $gt->multipliedBy($rate)->multipliedBy($periods)->multipliedBy($multiplierPct->dividedByExact(100));
         $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
-        $amount = $this->finalize($raw, $discountPct);
+        $deduction = $this->resolveDeduction($params);
+        $amount = $this->finalize($raw, $discountPct, $deduction);
 
         $formula = sprintf(
-            '%s GT x %s %s x %s period (%dd)%s%s',
+            '%s x %s GR (Gross Ton) x %s %s x %s%% (%dd)%s%s%s',
+            $this->trimDecimals($periods, 3),
             $this->fmtNumber($gt),
             $currency,
             $this->trimDecimals((string) $rate, 3),
-            $this->trimDecimals($periods, 3),
+            $this->trimDecimals((string) $multiplierPct, 2),
             $periodDays,
             $dockExcluded > 0 ? " (excl. {$dockExcluded} dock days)" : '',
             $this->discountSuffix($discountPct),
+            $this->deductionSuffix($currency, $deduction, $params['deduction_note'] ?? null),
         );
 
         return ['billing_amount' => $amount, 'formula_text' => $formula];
     }
 
     /**
-     * Rumus `fixed_plus_gt_min`: Pilotage (`max(min_per_trip, fixed_fee + var_rate * GT) * trips`).
+     * Rumus `fixed_plus_gt_min`: Pilotage (`max(min_per_trip * trips, (fixed * trips + var * GR * trips) * multiplier_pct / 100)`).
      *
      * @param  array<string, mixed>  $ctx
      * @return array{billing_amount: string|null, formula_text: string|null}
@@ -153,34 +157,34 @@ final class MaritimeTariff
         $minTrip = $this->decimalOrNull($params['min_per_trip'] ?? $config['min_per_trip'] ?? '520.00') ?? BigDecimal::zero();
         $trips = $this->decimalOrNull($params['trips'] ?? $ctx['qty'] ?? '1') ?? BigDecimal::one();
 
-        $calculatedPerTrip = $fixed->plus($var->multipliedBy($gt));
-        $usedMin = $minTrip->isGreaterThan($calculatedPerTrip);
-        $effectivePerTrip = $usedMin ? $minTrip : $calculatedPerTrip;
+        $multiplierPct = $this->resolveMultiplier($params, $config);
+        $multFactor = $multiplierPct->dividedByExact(100);
+        $calculatedTotal = $trips->multipliedBy($fixed->plus($var->multipliedBy($gt)))->multipliedBy($multFactor);
+        $floorTotal = $minTrip->multipliedBy($trips);
+        $usedMin = $floorTotal->isGreaterThan($calculatedTotal);
+        $effectiveTotal = $usedMin ? $floorTotal : $calculatedTotal;
 
         $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
-        $amount = $this->finalize($effectivePerTrip->multipliedBy($trips), $discountPct);
+        $deduction = $this->resolveDeduction($params);
+        $amount = $this->finalize($effectiveTotal, $discountPct, $deduction);
 
-        $formula = $usedMin
-            ? sprintf(
-                '(%s %s + %s x %s GT -> Min %s %s/trip) x %s trip%s',
-                $currency,
-                $this->fmtMoney($fixed),
-                $this->trimDecimals((string) $var, 4),
-                $this->fmtNumber($gt),
-                $currency,
-                $this->fmtMoney($minTrip),
-                $this->trimDecimals((string) $trips, 3),
-                $this->discountSuffix($discountPct),
-            )
-            : sprintf(
-                '(%s %s + %s x %s GT) x %s trip%s',
-                $currency,
-                $this->fmtMoney($fixed),
-                $this->trimDecimals((string) $var, 4),
-                $this->fmtNumber($gt),
-                $this->trimDecimals((string) $trips, 3),
-                $this->discountSuffix($discountPct),
-            );
+        $multStr = $this->trimDecimals((string) $multiplierPct, 2);
+        $tripsStr = $this->trimDecimals((string) $trips, 3);
+
+        $formula = sprintf(
+            'Fixed Tariff : %s x %s %s x %s%% + Variable Tariff : %s x %s GR (Gross Ton) x %s x %s%%%s%s%s',
+            $tripsStr,
+            $currency,
+            $this->fmtMoney($fixed),
+            $multStr,
+            $tripsStr,
+            $this->fmtNumber($gt),
+            $this->trimDecimals((string) $var, 4),
+            $multStr,
+            $usedMin ? sprintf(' (Min %s %s/trip)', $currency, $this->fmtMoney($minTrip)) : '',
+            $this->discountSuffix($discountPct),
+            $this->deductionSuffix($currency, $deduction, $params['deduction_note'] ?? null),
+        );
 
         return ['billing_amount' => $amount, 'formula_text' => $formula];
     }
@@ -221,7 +225,8 @@ final class MaritimeTariff
         $tariffCurrency = (string) ($config['tariff_currency'] ?? ($trade === 'domestic' && isset($tier['domestic_rate']) ? 'IDR' : 'USD'));
         $currency = (string) ($ctx['currency'] ?? 'USD');
         $qty = $this->decimalOrNull($ctx['qty'] ?? '1') ?? BigDecimal::one();
-        $total = $rate->multipliedBy($qty);
+        $multiplierPct = $this->resolveMultiplier($params, $config);
+        $total = $rate->multipliedBy($qty)->multipliedBy($multiplierPct->dividedByExact(100));
         $fx = null;
 
         if ($tariffCurrency !== $currency) {
@@ -235,20 +240,23 @@ final class MaritimeTariff
         }
 
         $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
-        $amount = $this->finalize($total, $discountPct);
+        $deduction = $this->resolveDeduction($params);
+        $amount = $this->finalize($total, $discountPct, $deduction);
         $tierLabel = (string) ($tier['label'] ?? '');
         $fxPart = $fx !== null ? ' / '.$this->fmtNumber($fx) : '';
 
         $formula = sprintf(
-            '%s GT (%s, %s): %s %s x %s%s%s',
+            '%s GR (Gross Ton) (%s, %s): %s %s x %s x %s%%%s%s%s',
             $this->fmtNumber($gt),
             $tierLabel,
             ucfirst($trade),
             $tariffCurrency,
             $this->fmtMoney($rate),
             $this->trimDecimals((string) $qty, 3),
+            $this->trimDecimals((string) $multiplierPct, 2),
             $fxPart,
             $this->discountSuffix($discountPct),
+            $this->deductionSuffix($currency, $deduction, $params['deduction_note'] ?? null),
         );
 
         return ['billing_amount' => $amount, 'formula_text' => $formula];
@@ -288,8 +296,9 @@ final class MaritimeTariff
         $actualHours = $this->decimalOrNull($params['hours'] ?? $ctx['qty'] ?? (string) $minHours) ?? $minHours;
         $billableHours = $actualHours->isLessThan($minHours) ? $minHours : $actualHours;
 
+        $multiplierPct = $this->resolveMultiplier($params, $config);
         $hourlyIdr = $fixed->plus($var->multipliedBy($gt));
-        $total = $hourlyIdr->multipliedBy($billableHours)->multipliedBy($tugCount);
+        $total = $hourlyIdr->multipliedBy($billableHours)->multipliedBy($tugCount)->multipliedBy($multiplierPct->dividedByExact(100));
 
         $tariffCurrency = (string) ($config['tariff_currency'] ?? 'IDR');
         $currency = (string) ($ctx['currency'] ?? 'USD');
@@ -306,18 +315,21 @@ final class MaritimeTariff
         }
 
         $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
-        $amount = $this->finalize($total, $discountPct);
+        $deduction = $this->resolveDeduction($params);
+        $amount = $this->finalize($total, $discountPct, $deduction);
 
         $formula = sprintf(
-            '(%s %s + %s x %s GT) x %s hrs%s%s%s',
+            '(%s %s + %s x %s GR (Gross Ton)) x %s hrs x %s%%%s%s%s%s',
             $tariffCurrency,
             $this->fmtNumber($fixed),
             $this->trimDecimals((string) $var, 2),
             $this->fmtNumber($gt),
             $this->trimDecimals((string) $billableHours, 2),
+            $this->trimDecimals((string) $multiplierPct, 2),
             $tugCount->isGreaterThan(1) ? ' x '.$this->trimDecimals((string) $tugCount, 0).' tugs' : '',
             $fx !== null ? ' / '.$this->fmtNumber($fx) : '',
             $this->discountSuffix($discountPct),
+            $this->deductionSuffix($currency, $deduction, $params['deduction_note'] ?? null),
         );
 
         return ['billing_amount' => $amount, 'formula_text' => $formula];
@@ -347,15 +359,71 @@ final class MaritimeTariff
     }
 
     /**
-     * Menerapkan diskon persentase (bila > 0) lalu membulatkan ke skala 2 `HalfUp`.
+     * Menerapkan diskon persentase (bila > 0) serta potongan pihak ketiga (`deduction_amount`),
+     * lalu membulatkan ke skala 2 `HalfUp` dengan batas minimum `0.00`.
      */
-    private function finalize(BigDecimal $raw, ?BigDecimal $discountPct): string
+    private function finalize(BigDecimal $raw, ?BigDecimal $discountPct, ?BigDecimal $deduction = null): string
     {
         $net = ($discountPct !== null && $discountPct->isPositive())
             ? $raw->multipliedBy(BigDecimal::one()->minus($discountPct->dividedByExact(100)))
             : $raw;
 
-        return (string) $net->toScale(2, RoundingMode::HalfUp);
+        $rounded = $net->toScale(2, RoundingMode::HalfUp);
+
+        if ($deduction !== null && $deduction->isPositive()) {
+            $rounded = $rounded->minus($deduction)->toScale(2, RoundingMode::HalfUp);
+
+            if ($rounded->isNegative()) {
+                $rounded = BigDecimal::zero()->toScale(2);
+            }
+        }
+
+        return (string) $rounded;
+    }
+
+    /**
+     * Resolusi persentase pengali (`multiplier_pct`, bawaan 100%, batas 0..1000).
+     *
+     * @param  array<string, mixed>  $params
+     * @param  array<string, mixed>  $config
+     */
+    private function resolveMultiplier(array $params, array $config): BigDecimal
+    {
+        $raw = $params['multiplier_pct'] ?? $config['multiplier_pct'] ?? '100';
+        $val = $this->decimalOrNull($raw) ?? BigDecimal::of('100');
+
+        if ($val->isNegative()) {
+            return BigDecimal::zero();
+        }
+
+        if ($val->isGreaterThan('1000')) {
+            return BigDecimal::of('1000');
+        }
+
+        return $val;
+    }
+
+    /**
+     * Resolusi potongan pihak ketiga opsional (`deduction_amount >= 0`).
+     *
+     * @param  array<string, mixed>  $params
+     */
+    private function resolveDeduction(array $params): ?BigDecimal
+    {
+        $val = $this->decimalOrNull($params['deduction_amount'] ?? null);
+
+        return ($val !== null && $val->isPositive()) ? $val : null;
+    }
+
+    private function deductionSuffix(string $currency, ?BigDecimal $deduction, mixed $note): string
+    {
+        if ($deduction === null || ! $deduction->isPositive()) {
+            return '';
+        }
+
+        $reason = is_string($note) && trim($note) !== '' ? trim($note) : 'deduction';
+
+        return sprintf(' - %s %s (%s)', $currency, $this->fmtMoney($deduction), $reason);
     }
 
     private function decimalOrNull(mixed $value): ?BigDecimal

@@ -114,6 +114,19 @@ return new class extends Migration
         Schema::table('invoice_lines', function (Blueprint $table) {
             $table->foreign('parent_line_id')->references('id')->on('invoice_lines')->cascadeOnDelete();
         });
+
+        // [Tahap 4] Tabel cicilan / pembayaran fleksibel per invoice
+        Schema::create('invoice_payments', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->foreignUuid('invoice_id')->index()->constrained('invoices')->cascadeOnDelete();
+            $table->date('payment_date');
+            $table->decimal('amount', 15, 2);
+            $table->foreignUuid('bank_account_id')->nullable()->index()->constrained('bank_accounts')->nullOnDelete();
+            $table->string('reference', 120)->nullable();
+            $table->text('notes')->nullable();
+            $table->foreignId('recorded_by')->nullable()->constrained('users')->nullOnDelete();
+            $table->timestamps();
+        });
     }
 
     // ========================================================================
@@ -121,10 +134,12 @@ return new class extends Migration
     // ========================================================================
 
     /**
-     * Menghapus tabel baris faktur, faktur, dan rekening bank dalam urutan terbalik.
+     * Menghapus tabel pembayaran, baris faktur, faktur, dan rekening bank dalam urutan terbalik.
      */
     public function down(): void
     {
+        Schema::dropIfExists('invoice_payments');
+
         if (Schema::hasTable('invoice_lines')) {
             DB::table('invoice_lines')->whereNotNull('parent_line_id')->update(['parent_line_id' => null]);
         }

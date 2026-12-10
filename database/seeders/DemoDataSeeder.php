@@ -12,7 +12,9 @@ use App\Models\Client;
 use App\Models\FollowUp;
 use App\Models\Invoice;
 use App\Models\InvoiceLineCategory;
+use App\Models\InvoicePayment;
 use App\Models\JobOrder;
+use App\Models\JobOrderCrew;
 use App\Models\JobOrderItem;
 use App\Models\JobOrderItemAttachment;
 use App\Models\ServiceItem;
@@ -26,6 +28,9 @@ use App\Services\InvoiceLifecycle;
 use App\Services\JobSheetPricing;
 use App\Support\AttachmentStorage;
 use App\Support\Audit;
+use App\Support\Money;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -38,23 +43,24 @@ use Illuminate\Support\Facades\DB;
  *            merepresentasikan dokumen operasional nyata (General Quotation
  *            20.06.2025 serta invoice KEYFIELD JOYFUL, Mercury 5 towing PB-11,
  *            MV TAHA ASSAFA, TB 1000-07 / MACDOW 5, dan YEW CHOON) dengan fitur
- *            penuh Fase 3: pasangan tug+barge, 4 rumus tarif maritim, konversi
- *            biaya FX IDR->USD, handling fee terpisah, diskon klien 5%,
- *            invoice `proforma`, dan potongan `advance_deduction`.
+ *            penuh Fase 3 & Fase 5: kapal terhubung ke perusahaan (`default_client_id`),
+ *            status `appointed`, roster kru (`job_order_crew`), `quotation_section`
+ *            I/II/III, `sort_order` item job sheet, serta cicilan fleksibel
+ *            `invoice_payments` (50%+50%, 3 termin, dan parsial).
  *
  * ALUR KERJA (SEEDER FLOW):
  * 1. Idempotency Guard       : Lewati bila klien penanda `KEYFIELD OFFSHORE SDN BHD` sudah ada.
  * 2. Pengguna & Billing      : Lengkapi staf/sesi, profil `PT. AWAK SAMUDERA TRANSPORTASI`,
  *                              serta rekening OCBC NISP (`location: Indonesia`).
  * 3. Klien & Kapal Nyata     : Buat 5 klien (termasuk fax, website, default_discount_pct)
- *                              dan 8 kapal (`grt_numeric`, `loa_meters`, `trade_type`, `ex_vessel_name`).
- * 4. Katalog Quotation I-III : Daftarkan 56 item layanan termasuk `gt_block_rate`,
- *                              `fixed_plus_gt_min`, `tiered_gt_flat`, `tiered_gt_hourly`,
- *                              dan `discount_pct` per klien.
- * 5. Operasional & Invoice   : Buat 8 Job Order (termasuk tug+barge, `call_type`, `subject`),
- *                              item job sheet terhitung `JobSheetPricing`, serta invoice `proforma`,
- *                              `pre_departure` (dengan `less_proforma_id` & `advance_deduction`),
- *                              `additional` revisi, dan `separate_line` handling fee via `InvoiceDrafts`.
+ *                              dan 8 kapal (`default_client_id`, `grt_numeric`, `loa_meters`,
+ *                              `trade_type`, `ex_vessel_name`).
+ * 4. Katalog Quotation I-III : Daftarkan 56 item layanan (`quotation_section` I/II/III)
+ *                              termasuk `gt_block_rate`, `fixed_plus_gt_min`,
+ *                              `tiered_gt_flat`, `tiered_gt_hourly`, dan `discount_pct`.
+ * 5. Operasional & Invoice   : Buat 9 Job Order lintas 5 status (`enquiry`..`lost`),
+ *                              roster `job_order_crew`, item terurut `sort_order`, invoice
+ *                              `proforma`/`pre_departure`/`additional`, dan `invoice_payments`.
  * ============================================================================
  */
 class DemoDataSeeder extends Seeder
@@ -88,7 +94,7 @@ class DemoDataSeeder extends Seeder
             $users = $this->seedUsersAndSessions();
             $this->seedBillingSettings($users['admin']);
             $clients = $this->seedClients($users['ops']);
-            $vessels = $this->seedVessels($users['ops']);
+            $vessels = $this->seedVessels($users['ops'], $clients);
             $catalog = $this->seedCatalog($users['admin'], $clients);
             $this->seedOperationsAndInvoicing($users, $clients, $vessels, $catalog);
         });
@@ -338,12 +344,13 @@ class DemoDataSeeder extends Seeder
 
     /**
      * Membuat data master kapal nyata terpisah untuk tug, barge, dan vessel utama
-     * lengkap dengan `grt_numeric`, `loa_meters`, `trade_type`, dan `ex_vessel_name`.
+     * lengkap dengan `default_client_id`, `grt_numeric`, `loa_meters`, `trade_type`, dan `ex_vessel_name`.
      *
      * @param  User  $ops  Pengguna pembuat data kapal
+     * @param  array<string, Client>  $clients  Peta klien untuk tautan perusahaan default
      * @return array<string, AgencyVessel> Peta kapal berdasarkan kunci pendek
      */
-    private function seedVessels(User $ops): array
+    private function seedVessels(User $ops, array $clients): array
     {
         $definitions = [
             'keyfield' => [
@@ -354,6 +361,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '65.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => 'ASL VOYAGER',
+                'default_client_id' => $clients['keyfield']->id,
                 'is_active' => true,
             ],
             'mercury5' => [
@@ -364,6 +372,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '32.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['mercury']->id,
                 'is_active' => true,
             ],
             'pb11' => [
@@ -374,6 +383,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '91.50',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['mercury']->id,
                 'is_active' => true,
             ],
             'taha' => [
@@ -384,6 +394,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '75.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['jasamerin']->id,
                 'is_active' => true,
             ],
             'tb1000' => [
@@ -394,6 +405,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '29.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['macdow']->id,
                 'is_active' => true,
             ],
             'macdow5' => [
@@ -404,6 +416,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '60.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['macdow']->id,
                 'is_active' => true,
             ],
             'yewchoon7' => [
@@ -414,6 +427,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '30.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['yewchoon']->id,
                 'is_active' => true,
             ],
             'yewchoon12' => [
@@ -424,6 +438,7 @@ class DemoDataSeeder extends Seeder
                 'loa_meters' => '76.00',
                 'trade_type' => 'foreign',
                 'ex_vessel_name' => null,
+                'default_client_id' => $clients['yewchoon']->id,
                 'is_active' => true,
             ],
         ];
@@ -756,16 +771,34 @@ class DemoDataSeeder extends Seeder
             ],
         ];
 
-        // [Tahap 2] Buat item katalog lengkap dengan formula_config dan harga umum
+        // [Tahap 2] Buat item katalog lengkap dengan quotation_section I/II/III, formula_config, dan harga umum
+        $sectionIIKeys = [
+            'covid_antigen', 'covid_pcr_hosp', 'covid_pcr_clinic', 'covid_officer',
+            'hotel_quar_jkt', 'hotel_quar_btm', 'visa_c13', 'visa_c13_exp', 'visa_c18', 'visa_d17',
+            'sign_on', 'jkt_escort', 'jkt_meet', 'epo_btm', 'epo_jkt', 'erp_retr', 'sign_off',
+            'dahsuskim_conv', 'dahsuskim', 'immig_lop', 'shorepass', 'overstay', 'imta_dpkk',
+            'trans_air_yard_4', 'trans_yard_air_4', 'trans_air_yard_4p', 'trans_yard_air_4p',
+            'launch_sekupang', 'hospital', 'hotel_btm_incl', 'hotel_btm_excl', 'air_ticket',
+        ];
+        $sectionIIIKeys = [
+            'hot_work', 'psc_insp', 'psc_officer', 'sea_trial', 'bollard_pull',
+            'shift_permit', 'sscec_std', 'sscec_lg', 'drone_vid', 'bunker_permit',
+        ];
         $validFrom = '2025-06-20';
         $items = [];
 
         foreach ($catalogDefs as $key => [$catName, $code, $name, $pricingType, $unit, $feePct, $isActive, $formulaConfig, $priceRows]) {
             $category = $categories[$catName] ?? InvoiceLineCategory::firstOrCreate(['name' => $catName]);
             $categories[$catName] = $category;
+            $quotationSection = match (true) {
+                in_array($key, $sectionIIKeys, true) => 'II',
+                in_array($key, $sectionIIIKeys, true) => 'III',
+                default => 'I',
+            };
 
             $item = new ServiceItem([
                 'category_id' => $category->id,
+                'quotation_section' => $quotationSection,
                 'code' => $code,
                 'name' => $name,
                 'pricing_type' => $pricingType,
@@ -835,9 +868,10 @@ class DemoDataSeeder extends Seeder
     // ============================================================================
 
     /**
-     * Membuat 8 Job Order lintas 4 status (`enquiry`, `ongoing`, `departed`, `lost`)
-     * dengan kombinasi tug+barge, item rumus maritim, biaya FX IDR->USD,
-     * handling fee terpisah, invoice `proforma`, dan potongan `advance_deduction`.
+     * Membuat 9 Job Order lintas 5 status (`enquiry`, `appointed`, `ongoing`, `departed`, `lost`)
+     * dengan kombinasi tug+barge, roster kru, item rumus maritim terurut `sort_order`,
+     * biaya FX IDR->USD, handling fee terpisah, invoice `proforma`, potongan `advance_deduction`,
+     * dan cicilan pembayaran fleksibel (`invoice_payments`).
      *
      * @param  array{admin: User, ops: User, finance: User, pr: User, ops2: User}  $users
      * @param  array<string, Client>  $clients
@@ -853,6 +887,7 @@ class DemoDataSeeder extends Seeder
         $pricing = app(JobSheetPricing::class);
         $drafts = app(InvoiceDrafts::class);
         $lifecycle = app(InvoiceLifecycle::class);
+        $usdBankId = BankAccount::where('currency', 'USD')->where('is_default', true)->value('id');
 
         // [Tahap 1] JO #1: KEYFIELD JOYFUL (departed, 2 bulan lalu, USD) — Paid + FX Hotel separate_line + rumus maritim
         $jo1 = $this->createJobOrder($vessels['keyfield'], null, $clients['keyfield'], $users['pr'], $users['ops'], [
@@ -915,11 +950,22 @@ class DemoDataSeeder extends Seeder
 
         $inv1 = $drafts->create(
             $jo1,
-            ['type' => 'pre_departure', 'invoice_date' => $twoMonthsAgo->toDateString(), 'notes' => 'Settlement per 0035/AST.INV/VIII/2026.'],
+            ['type' => 'pre_departure', 'invoice_date' => $twoMonthsAgo->toDateString(), 'notes' => 'Settlement per 0035/AST.INV/VIII/2026 (50% + 50% installments).'],
             array_map(fn (JobOrderItem $item) => ['jobOrderItemId' => $item->id], $jo1Items),
             $users['finance']->name,
         );
         $inv1 = $lifecycle->issue($inv1, $users['finance']);
+        // Pembayaran 2 termin (50% DP + 50% pelunasan)
+        $inv1Half = BigDecimal::of($inv1->load('lines')->total)->dividedBy(2, 2, RoundingMode::HalfUp);
+        InvoicePayment::create([
+            'invoice_id' => $inv1->id,
+            'payment_date' => $twoMonthsAgo->copy()->addDays(4)->toDateString(),
+            'amount' => Money::format($inv1Half),
+            'bank_account_id' => $usdBankId,
+            'reference' => 'TT-OCBC-KJ-50PCT-1',
+            'notes' => 'First 50% installment transfer (KEYFIELD OFFSHORE).',
+            'recorded_by' => $users['finance']->id,
+        ]);
         $lifecycle->markPaid($inv1, $twoMonthsAgo->copy()->addDays(9)->toDateString(), $users['finance']);
 
         // [Tahap 2] JO #2: Mercury 5 towing PB-11 (departed, bulan lalu, USD) — Tug+Barge, Proforma + Final Paid (less_proforma_id) + Revisi Sent
@@ -939,6 +985,11 @@ class DemoDataSeeder extends Seeder
         $this->addFollowUps($jo2, [
             [$lastMonth->copy()->subDays(6), 'Submitted PKKA arrival permits for Mercury 5 & PB-11; BP Batam escort tug ordered (3.17 hrs).'],
             [$lastMonth->copy()->addDays(2), 'Completed SSCEC renewal, crew sign-off (15 crew), and EPO Batam.'],
+        ]);
+        $this->addCrew($jo2, [
+            ['Gaturian Jojelabie Pabilada', 'off_signer', 'Philippines', 'P4829104B', 'Master / Off-signer via Batam'],
+            ['Saren Melvin Francisco', 'off_signer', 'Philippines', 'P5192837A', 'Chief Engineer / EPO Batam'],
+            ['Rizaldy Santos Cruz', 'off_signer', 'Philippines', 'P6031942C', 'Bosun / EPO Batam'],
         ]);
 
         $jo2PortTug = $pricing->compute(ServicePricingType::GtBlockRate, [
@@ -999,7 +1050,29 @@ class DemoDataSeeder extends Seeder
             $users['finance']->name,
         );
         $inv2a = $lifecycle->issue($inv2a, $users['finance']);
-        $lifecycle->markPaid($inv2a, $lastMonth->copy()->addDays(7)->toDateString(), $users['finance']);
+        // Pembayaran 3 termin (40% + 35% + sisa 25% pelunasan)
+        $inv2aTotal = BigDecimal::of($inv2a->load('lines')->total);
+        $inv2aPart1 = $inv2aTotal->multipliedBy('0.40')->toScale(2, RoundingMode::HalfUp);
+        $inv2aPart2 = $inv2aTotal->multipliedBy('0.35')->toScale(2, RoundingMode::HalfUp);
+        InvoicePayment::create([
+            'invoice_id' => $inv2a->id,
+            'payment_date' => $lastMonth->copy()->addDays(2)->toDateString(),
+            'amount' => Money::format($inv2aPart1),
+            'bank_account_id' => $usdBankId,
+            'reference' => 'TT-OCBC-M5-PART1',
+            'notes' => 'Installment 1 of 3 (40% arrival advance).',
+            'recorded_by' => $users['finance']->id,
+        ]);
+        InvoicePayment::create([
+            'invoice_id' => $inv2a->id,
+            'payment_date' => $lastMonth->copy()->addDays(5)->toDateString(),
+            'amount' => Money::format($inv2aPart2),
+            'bank_account_id' => $usdBankId,
+            'reference' => 'TT-OCBC-M5-PART2',
+            'notes' => 'Installment 2 of 3 (35% interim disbursement).',
+            'recorded_by' => $users['finance']->id,
+        ]);
+        $lifecycle->markPaid($inv2a, $lastMonth->copy()->addDays(8)->toDateString(), $users['finance']);
 
         // Invoice tambahan yang direvisi: Rev 0 menjadi void dan Rev 1 terbit (sent)
         $inv2b = $drafts->create(
@@ -1068,7 +1141,18 @@ class DemoDataSeeder extends Seeder
             ],
             $users['finance']->name,
         );
-        $lifecycle->issue($inv3, $users['finance']);
+        $inv3 = $lifecycle->issue($inv3, $users['finance']);
+        // Pembayaran parsial 50% pada invoice berstatus sent agar balance_due tampil
+        $inv3Half = BigDecimal::of($inv3->load('lines')->total)->dividedBy(2, 2, RoundingMode::HalfUp);
+        InvoicePayment::create([
+            'invoice_id' => $inv3->id,
+            'payment_date' => $thisMonth->toDateString(),
+            'amount' => Money::format($inv3Half),
+            'bank_account_id' => $usdBankId,
+            'reference' => 'TT-OCBC-TAHA-DP50',
+            'notes' => '50% partial settlement; balance due upon final TT confirmation.',
+            'recorded_by' => $users['finance']->id,
+        ]);
 
         // [Tahap 4] JO #4: TB 1000-07 / Macdow 5 (Out) (departed, bulan ini, IDR) — Draft Proforma (ref 0376)
         $jo4 = $this->createJobOrder($vessels['tb1000'], $vessels['macdow5'], $clients['macdow'], $users['ops'], $users['ops2'], [
@@ -1161,6 +1245,11 @@ class DemoDataSeeder extends Seeder
             [$nowWib->copy()->subDays(1), 'Inward CIQP & pilotage arrival completed at Tanjung Uncang.'],
             [$nowWib, 'Arranged airport transfer and C13 VISA onboarding for 2 relief engineers.'],
         ]);
+        $this->addCrew($jo6, [
+            ['Muhammad Fazli Bin Rahman', 'on_signer', 'Malaysia', 'A59283712', 'Relief Chief Engineer (C13 Visa)'],
+            ['Tan Wei Ming', 'on_signer', 'Singapore', 'K3849201E', 'Relief 2nd Engineer (C13 Visa)'],
+            ['Zarul Zamir Bin Abdul Halil', 'on_signer', 'Malaysia', 'A60192834', 'Relief Electro-Technical Officer'],
+        ]);
         $this->addItems($jo6, $catalog, $users, $nowWib->toDateString(), [
             ['agency_fee', JobOrderItemSource::Contract, '1.000', '900.00', null, null, null, null, null, null, 'inline', '900.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Current month agency attendance fee'],
             ['trans_air_yard_4', JobOrderItemSource::ByRequest, '1.000', '40.00', null, null, null, null, null, null, 'inline', '40.00', false, PriceSource::GeneralPrice, null, 'Relief Engineer Team (2 crew)', 0, null, null, 'Batam Airport to Shipyard transfer (2 crew)'],
@@ -1201,6 +1290,29 @@ class DemoDataSeeder extends Seeder
         ]);
         $this->addFollowUps($jo8, [
             [$lastMonth->copy()->subDays(2), 'Client advised docking deferred; enquiry marked lost.'],
+        ]);
+
+        // [Tahap 9] JO #9: Appointed (USD) — Penunjukan resmi kapal sebelum kedatangan
+        $jo9 = $this->createJobOrder($vessels['yewchoon7'], $vessels['yewchoon12'], $clients['yewchoon'], $users['pr'], $users['ops2'], [
+            'status' => 'appointed',
+            'appointed_at' => $nowWib->copy()->subHours(6),
+            'currency' => 'USD',
+            'call_type' => 'in_out',
+            'subject' => 'YEW CHOON 7, YEW CHOON MARINE 12 (In & Out)',
+            'eta' => $nowWib->copy()->addDays(2)->toDateString(),
+            'etd' => $nowWib->copy()->addDays(7)->toDateString(),
+            'ata' => null,
+            'atd' => null,
+            'location' => 'Batam Anchorage',
+            'superintendent' => 'Mr. Beng Ai/Kew',
+            'notes' => 'Client formally appointed PT. AST; crew formalities and arrival clearance queued.',
+        ]);
+        $this->addFollowUps($jo9, [
+            [$nowWib, 'Received formal agency appointment letter; PKKA & crew sign-on documentation initiated.'],
+        ]);
+        $this->addCrew($jo9, [
+            ['Lim Kok Seng', 'on_signer', 'Singapore', 'K9102837F', 'Tug Master joining at Batam'],
+            ['Herianto Situmorang', 'on_signer', 'Indonesia', 'C7819203', 'Chief Officer joining at Batam'],
         ]);
     }
 
@@ -1257,7 +1369,27 @@ class DemoDataSeeder extends Seeder
     }
 
     /**
-     * Menambahkan item job sheet ke sebuah Job Order lengkap dengan metadata Fase 3.
+     * Menambahkan daftar roster kru (`job_order_crew`) secara berurutan pada Job Order.
+     *
+     * @param  list<array{0: string, 1: string, 2: ?string, 3: ?string, 4: ?string}>  $entries
+     */
+    private function addCrew(JobOrder $jobOrder, array $entries): void
+    {
+        foreach (array_values($entries) as $index => [$name, $roleType, $nationality, $passportNo, $notes]) {
+            JobOrderCrew::create([
+                'job_order_id' => $jobOrder->id,
+                'name' => $name,
+                'role_type' => $roleType,
+                'nationality' => $nationality,
+                'passport_no' => $passportNo,
+                'notes' => $notes,
+                'sort_order' => $index,
+            ]);
+        }
+    }
+
+    /**
+     * Menambahkan item job sheet ke sebuah Job Order lengkap dengan metadata Fase 3 dan `sort_order`.
      *
      * @param  array{categories: array<string, InvoiceLineCategory>, items: array<string, ServiceItem>}  $catalog
      * @param  array{admin: User, ops: User, finance: User, pr: User, ops2: User}  $users
@@ -1268,7 +1400,7 @@ class DemoDataSeeder extends Seeder
     {
         $created = [];
 
-        foreach ($rows as [
+        foreach (array_values($rows) as $index => [
             $itemKey, $source, $qty, $unitPrice, $cost, $costCurrency, $costOriginal, $exchangeRate,
             $feePct, $discountPct, $handlingMode, $billingAmount, $overridden, $priceSource,
             $overrideReason, $crewName, $dockDaysExcluded, $formulaParams, $formulaText, $description,
@@ -1294,6 +1426,7 @@ class DemoDataSeeder extends Seeder
                 'dock_days_excluded' => $dockDaysExcluded,
                 'formula_params' => $formulaParams,
                 'formula_text' => $formulaText,
+                'sort_order' => $index,
                 'billing_amount' => $billingAmount,
                 'billing_overridden' => $overridden,
                 'price_source' => $priceSource,

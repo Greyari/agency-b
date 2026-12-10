@@ -34,7 +34,7 @@ class JobOrder extends BaseModel
     // ============================================================================
 
     /** Daftar status siklus hidup job order yang valid. */
-    public const STATUSES = ['enquiry', 'ongoing', 'departed', 'lost'];
+    public const STATUSES = ['enquiry', 'appointed', 'ongoing', 'departed', 'lost'];
 
     /** Daftar jenis pergerakan kunjungan kapal yang valid. */
     public const CALL_TYPES = ['in', 'out', 'in_out', 'shifting'];
@@ -50,7 +50,7 @@ class JobOrder extends BaseModel
     /** @var list<string> */
     protected $fillable = [
         'agency_vessel_id', 'vessel_name', 'secondary_vessel_id', 'secondary_vessel_name',
-        'call_type', 'subject', 'owner_id', 'owner_name', 'status', 'eta', 'etd', 'ata', 'atd',
+        'call_type', 'subject', 'owner_id', 'owner_name', 'status', 'appointed_at', 'eta', 'etd', 'ata', 'atd',
         'location', 'superintendent', 'notes', 'marketing_pic_id', 'ops_pic_id', 'currency',
     ];
 
@@ -62,6 +62,7 @@ class JobOrder extends BaseModel
     protected function casts(): array
     {
         return [
+            'appointed_at' => 'datetime',
             'eta' => 'date:Y-m-d',
             'etd' => 'date:Y-m-d',
             'ata' => 'datetime',
@@ -79,7 +80,7 @@ class JobOrder extends BaseModel
         return LogOptions::defaults()
             ->logOnly([
                 'jo_number', 'vessel_name', 'secondary_vessel_id', 'secondary_vessel_name',
-                'call_type', 'subject', 'owner_id', 'owner_name', 'status', 'eta', 'etd',
+                'call_type', 'subject', 'owner_id', 'owner_name', 'status', 'appointed_at', 'eta', 'etd',
                 'location', 'superintendent', 'pic_internal', 'notes', 'marketing_pic_id',
                 'ops_pic_id', 'currency', 'ata', 'atd',
             ])
@@ -225,7 +226,17 @@ class JobOrder extends BaseModel
      */
     public function items(): HasMany
     {
-        return $this->hasMany(JobOrderItem::class);
+        return $this->hasMany(JobOrderItem::class)->orderBy('sort_order')->orderBy('service_date')->orderBy('created_at')->orderBy('id');
+    }
+
+    /**
+     * Daftar kru kapal (`job_order_crew`) yang tercatat pada kunjungan kapal ini.
+     *
+     * @return HasMany<JobOrderCrew, $this>
+     */
+    public function crew(): HasMany
+    {
+        return $this->hasMany(JobOrderCrew::class)->orderBy('sort_order')->orderBy('created_at')->orderBy('id');
     }
 
     /**

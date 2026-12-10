@@ -57,11 +57,13 @@ return new class extends Migration
             $table->unsignedSmallInteger('dock_days_excluded')->default(0);
             $table->json('formula_params')->nullable();
             $table->text('formula_text')->nullable();
+            $table->unsignedInteger('sort_order')->default(0);
             $table->foreignId('requested_by')->nullable()->constrained('users')->nullOnDelete();
             $table->foreignId('created_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamps();
 
             $table->index(['job_order_id', 'service_date']);
+            $table->index(['job_order_id', 'sort_order']);
         });
 
         // [Tahap 2] Lampiran file/kwitansi untuk setiap item lembar kerja

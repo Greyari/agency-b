@@ -41,6 +41,7 @@ return new class extends Migration
             $table->uuid('owner_id')->nullable()->index();
             $table->string('owner_name')->nullable();
             $table->string('status')->default('enquiry');
+            $table->timestamp('appointed_at')->nullable();
             $table->string('currency', 3)->default('USD');
             $table->date('eta')->nullable();
             $table->date('etd')->nullable();
@@ -71,6 +72,21 @@ return new class extends Migration
             $table->string('created_by')->nullable();
             $table->timestamps();
         });
+
+        // [Tahap 3] Tabel roster kru (on-signer / off-signer) per Job Order
+        Schema::create('job_order_crew', function (Blueprint $table) {
+            $table->uuid('id')->primary();
+            $table->foreignUuid('job_order_id')->index()->constrained('job_orders')->cascadeOnDelete();
+            $table->string('name', 150);
+            $table->string('role_type', 24)->default('on_signer');
+            $table->string('nationality', 80)->nullable();
+            $table->string('passport_no', 80)->nullable();
+            $table->text('notes')->nullable();
+            $table->unsignedInteger('sort_order')->default(0);
+            $table->timestamps();
+
+            $table->index(['job_order_id', 'sort_order']);
+        });
     }
 
     // ========================================================================
@@ -78,10 +94,11 @@ return new class extends Migration
     // ========================================================================
 
     /**
-     * Menghapus tabel `follow_ups` dan `job_orders`.
+     * Menghapus tabel `job_order_crew`, `follow_ups`, dan `job_orders`.
      */
     public function down(): void
     {
+        Schema::dropIfExists('job_order_crew');
         Schema::dropIfExists('follow_ups');
         Schema::dropIfExists('job_orders');
     }

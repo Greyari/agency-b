@@ -4,6 +4,8 @@ namespace App\Models;
 
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -32,8 +34,38 @@ class AgencyVessel extends BaseModel
 
     /** @var list<string> */
     protected $fillable = [
-        'name', 'flag', 'grt', 'grt_numeric', 'loa_meters', 'trade_type', 'ex_vessel_name', 'is_active',
+        'name', 'flag', 'grt', 'grt_numeric', 'loa_meters', 'trade_type', 'ex_vessel_name', 'default_client_id', 'is_active',
     ];
+
+    /**
+     * Perusahaan default (`Bill To`) yang ditautkan ke kapal ini (Option B).
+     *
+     * @return BelongsTo<Client, $this>
+     */
+    public function defaultClient(): BelongsTo
+    {
+        return $this->belongsTo(Client::class, 'default_client_id')->withTrashed();
+    }
+
+    /**
+     * Daftar kunjungan kapal (job order) di mana kapal ini menjadi kapal utama.
+     *
+     * @return HasMany<JobOrder, $this>
+     */
+    public function jobOrders(): HasMany
+    {
+        return $this->hasMany(JobOrder::class, 'agency_vessel_id');
+    }
+
+    /**
+     * Daftar kunjungan kapal di mana kapal ini bertindak sebagai tongkang kedua (tug + barge).
+     *
+     * @return HasMany<JobOrder, $this>
+     */
+    public function secondaryJobOrders(): HasMany
+    {
+        return $this->hasMany(JobOrder::class, 'secondary_vessel_id');
+    }
 
     /**
      * Konversi tipe data atribut otomatis.

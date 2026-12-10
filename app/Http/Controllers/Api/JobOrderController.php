@@ -53,6 +53,7 @@ class JobOrderController extends Controller
 
     /** Peta kunci camelCase request -> kolom snake_case (`picInternal` read-only sejak B3). */
     private const FIELDS = [
+        'agencyVesselId' => 'agency_vessel_id',
         'vesselName' => 'vessel_name',
         'secondaryVesselId' => 'secondary_vessel_id',
         'secondaryVesselName' => 'secondary_vessel_name',
@@ -161,18 +162,30 @@ class JobOrderController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        // [Tahap 1] Validasi payload dan tetapkan mata uang bawaan dari klien (default USD)
+        // [Tahap 1] Validasi payload dan resolusi kapal utama (prioritas `agencyVesselId`, atau nama kapal)
         $data = $this->validatePayload($request);
+
+        if (! empty($data['agency_vessel_id'])) {
+            $vessel = AgencyVessel::findOrFail($data['agency_vessel_id']);
+            $data['vessel_name'] ??= $vessel->name;
+        } else {
+            $vessel = $this->findOrCreateVessel(
+                trim((string) $data['vessel_name']),
+                $request->input('flag') ?: null,
+                $request->input('grt') ?: null,
+            );
+        }
+
+        // [Tahap 2] Auto-fill Perusahaan (`owner_id`) dari `vessel.default_client_id` bila tidak dikirim (Option B)
+        if (! filled($data['owner_id'] ?? null) && $vessel->default_client_id !== null) {
+            if ($defaultClient = Client::find($vessel->default_client_id)) {
+                $data['owner_id'] = $defaultClient->id;
+                $data['owner_name'] ??= $defaultClient->name;
+            }
+        }
 
         // The client's default currency unless the caller chose one: one currency per job order (B3).
         $data['currency'] ??= Client::find($data['owner_id'] ?? null)?->default_currency ?? 'USD';
-
-        // [Tahap 2] Cari atau buat entitas kapal utama & tongkang/kapal kedua secara race-safe
-        $vessel = $this->findOrCreateVessel(
-            trim($data['vessel_name']),
-            $request->input('flag') ?: null,
-            $request->input('grt') ?: null,
-        );
 
         $data = $this->resolveSecondaryVessel($data, $request);
 
@@ -182,6 +195,10 @@ class JobOrderController extends Controller
                 $data['secondary_vessel_name'] ?? null,
                 $data['call_type'] ?? null,
             );
+        }
+
+        if (($data['status'] ?? 'enquiry') === 'appointed') {
+            $data['appointed_at'] = now();
         }
 
         // [Tahap 3] Simpan job order dalam DB::transaction agar gagal simpan tidak membakar nomor JO
@@ -196,7 +213,7 @@ class JobOrderController extends Controller
         });
 
         return response()->json(['data' => $this->withBillingStatus(
-            $jobOrder->load(['vessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name', 'secondaryVessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name', 'marketingPic:id,name', 'opsPic:id,name'])->loadCount(['items', 'invoices'])
+            $jobOrder->load(['vessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name,default_client_id', 'secondaryVessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type,ex_vessel_name', 'marketingPic:id,name', 'opsPic:id,name'])->loadCount(['items', 'invoices'])
         )], 201);
     }
 
@@ -264,8 +281,14 @@ class JobOrderController extends Controller
     {
         $data = $request->validate(['status' => ['required', Rule::in(JobOrder::STATUSES)]]);
 
+        $updates = ['status' => $data['status']];
+
+        if ($data['status'] === 'appointed' && $jobOrder->appointed_at === null) {
+            $updates['appointed_at'] = now();
+        }
+
         $jobOrder->updated_by = $request->user()?->name;
-        $jobOrder->update(['status' => $data['status']]);
+        $jobOrder->update($updates);
 
         return response()->json(['data' => $jobOrder->fresh()]);
     }
@@ -487,7 +510,8 @@ class JobOrderController extends Controller
 
         // [Tahap 2] Validasi aturan tipe (uuid/integer sebelum exists untuk mencegah 500 di PostgreSQL)
         $rules = [
-            'vessel_name' => [$current === null ? 'required' : 'sometimes', 'string', 'max:255'],
+            'agency_vessel_id' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:agency_vessels,id'],
+            'vessel_name' => [$current === null ? 'required_without:agency_vessel_id' : 'sometimes', 'nullable', 'string', 'max:255'],
             'secondary_vessel_id' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:agency_vessels,id'],
             'secondary_vessel_name' => ['sometimes', 'nullable', 'string', 'max:255'],
             'call_type' => ['sometimes', 'nullable', Rule::in(JobOrder::CALL_TYPES)],

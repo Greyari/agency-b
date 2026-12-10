@@ -11,13 +11,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Laravel\Passport\Passport;
 use Spatie\Activitylog\Models\Activity;
-use Tests\Concerns\BuildsReportData;
+use Tests\Concerns\BuildsInvoices;
 use Tests\TestCase;
 
 /** GET invoices/{id}/activities: the feed on the invoice screen. This invoice and its current lines, newest first, nothing about the people behind it but a name. */
 final class InvoiceActivityControllerTest extends TestCase
 {
-    use BuildsReportData;
+    use BuildsInvoices;
     use RefreshDatabase;
 
     private User $user;

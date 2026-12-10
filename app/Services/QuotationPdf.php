@@ -121,9 +121,9 @@ final class QuotationPdf
             'company' => $company,
             'client' => $client === null ? null : InvoiceSnapshot::client(new JobOrder(['owner_name' => $client->name]), $client),
             'sections' => [
-                ['key' => 'I', 'title' => 'SECTION I : AGENCY FEE & CLEARANCE SERVICES', 'items' => $sectionOne],
-                ['key' => 'II', 'title' => 'SECTION II : PORT OPERATIONS, TRANSPORT & CREW HANDLING', 'items' => $sectionTwo],
-                ['key' => 'III', 'title' => 'SECTION III : MARITIME PORT AUTHORITY & TOWAGE TARIFFS', 'items' => $sectionThree],
+                ['key' => 'I', 'title' => 'SECTION I : AGENCY SERVICES & GOVERNMENT DUES', 'items' => $sectionOne],
+                ['key' => 'II', 'title' => 'SECTION II : CREWING FORMALITIES', 'items' => $sectionTwo],
+                ['key' => 'III', 'title' => 'SECTION III : OPTIONAL BY REQUEST', 'items' => $sectionThree],
             ],
             'escort_tug_tiers' => MaritimeTariff::ESCORT_TUG_TIERS,
             'vts_tiers' => MaritimeTariff::VTS_TIERS,
@@ -172,20 +172,14 @@ final class QuotationPdf
 
         foreach ($items as $item) {
             $entry = $this->formatItem($item, $currency, $client);
-            $category = mb_strtolower((string) $item->category?->name);
-            $code = mb_strtoupper((string) $item->code);
+            $section = $item->quotation_section ?? null;
 
-            if ($item->pricing_type->isFormula() || str_contains($category, 'port authority') || str_contains($category, 'harbour')) {
-                $sectionThree[] = $entry;
-            } elseif (
-                str_contains($category, 'agency')
-                || str_contains($category, 'clearance')
-                || str_starts_with($code, 'AGY')
-                || str_starts_with($code, 'CLR')
-            ) {
-                $sectionOne[] = $entry;
-            } else {
+            if ($section === 'II') {
                 $sectionTwo[] = $entry;
+            } elseif ($section === 'III') {
+                $sectionThree[] = $entry;
+            } else {
+                $sectionOne[] = $entry;
             }
         }
 
@@ -211,7 +205,7 @@ final class QuotationPdf
             ServicePricingType::CostPlusPercent => $this->handlingLabel($priceRow?->fee_pct ?? $item->default_fee_pct),
             ServicePricingType::GtBlockRate => $this->gtBlockLabel($config, $priceRow?->unit_price, $currency),
             ServicePricingType::FixedPlusGtMin => $this->fixedPlusGtLabel($config, $currency),
-            ServicePricingType::TieredGtFlat => '3-Band GT Tariff (USD 45.00 – 75.00 / Domestic IDR)',
+            ServicePricingType::TieredGtFlat => '3-Band GR (Gross Ton) Tariff (USD 45.00 – 75.00 / Domestic IDR)',
             ServicePricingType::TieredGtHourly => 'BP Batam 8-Tier Schedule (min 2.17 hrs/way)',
             ServicePricingType::AdHoc => 'At Cost / Upon Request',
         };
@@ -250,8 +244,8 @@ final class QuotationPdf
         $days = (int) ($config['period_days'] ?? 10);
 
         return $rate !== null
-            ? "{$currency} ".rtrim(rtrim((string) $rate, '0'), '.')." / GT / {$days} days"
-            : "Per GT / {$days} days";
+            ? "{$currency} ".rtrim(rtrim((string) $rate, '0'), '.')." / GR / {$days} days"
+            : "Per GR / {$days} days";
     }
 
     private function fixedPlusGtLabel(array $config, string $currency): string
@@ -260,7 +254,7 @@ final class QuotationPdf
         $var = $config['var_rate'] ?? '0.045';
         $min = $config['min_per_trip'] ?? '520.00';
 
-        return "{$currency} {$fixed} + {$var}/GT (min {$currency} {$min}/trip)";
+        return "{$currency} {$fixed} + {$var}/GR (min {$currency} {$min}/trip)";
     }
 
     private function logoDataUri(): ?string

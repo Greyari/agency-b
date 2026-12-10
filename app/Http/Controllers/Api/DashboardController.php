@@ -28,6 +28,7 @@ class DashboardController extends Controller
     {
         return response()->json([
             'enquiries' => JobOrder::where('status', 'enquiry')->count(),
+            'appointed' => JobOrder::where('status', 'appointed')->count(),
             'ongoing' => JobOrder::where('status', 'ongoing')->count(),
             'departedThisMonth' => JobOrder::where('status', 'departed')
                 ->whereMonth('etd', now()->month)->whereYear('etd', now()->year)->count(),

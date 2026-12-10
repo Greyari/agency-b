@@ -179,14 +179,10 @@ final class Phase3MaritimeAndProformaTest extends TestCase
         $this->assertStringContainsString('PROFORMA INVOICE', $proformaHtml);
         $this->assertStringNotContainsString('Invoice No.', $proformaHtml);
 
-        // Proforma does NOT lock job sheet items or count as revenue/unpaid/invoiced.
+        // Proforma does NOT lock job sheet items or count as unpaid/invoiced.
         $this->getJson('/api/v1/dashboard')->assertOk()
             ->assertJsonPath('unpaidInvoices', 0)
             ->assertJsonPath('uninvoiced', 1);
-        $this->getJson('/api/v1/dashboard/executive')->assertOk()
-            ->assertJsonPath('unpaidInvoices', 0);
-        $this->getJson('/api/v1/reports/revenue')->assertOk()
-            ->assertJsonCount(0, 'byCurrency');
 
         // 2. Final Invoice bills FULL Pilotage ($1,000) + Hotel separate_line ($100 + $15 handling) - $500 Advance = $615.00!
         $finalDraft = $this->postJson('/api/v1/invoices', [
@@ -251,10 +247,80 @@ final class Phase3MaritimeAndProformaTest extends TestCase
         $this->assertSame('GENERAL QUOTATION', $preview['title']);
         $this->assertCount(3, $preview['sections']);
         $this->assertCount(8, $preview['escort_tug_tiers']);
-        $this->assertSame($pilot->code, $preview['sections'][2]['items'][0]['code']);
+        $this->assertSame($pilot->code, $preview['sections'][0]['items'][0]['code']);
 
         $pdfResponse = $this->get('/api/v1/quotation/pdf?currency=USD')->assertOk();
         $this->assertSame('application/pdf', $pdfResponse->headers->get('content-type'));
         $this->assertStringStartsWith('%PDF', $pdfResponse->getContent());
+    }
+
+    public function test_price_quote_and_job_order_items_support_multiplier_pct_and_third_party_deduction(): void
+    {
+        $client = Client::create(['name' => 'ASL Shipyard Customer', 'default_currency' => 'USD']);
+        $vessel = $this->postJson('/api/v1/vessels', [
+            'name' => 'MV. ANCHOR ONE',
+            'grt' => '1993',
+            'tradeType' => 'foreign',
+        ])->assertCreated()->json('data');
+
+        $jo = $this->postJson('/api/v1/job-orders', [
+            'vesselName' => $vessel['name'],
+            'callType' => 'in_out',
+            'ownerId' => $client->id,
+            'ownerName' => $client->name,
+            'status' => 'departed',
+            'eta' => '2026-08-10',
+            'etd' => '2026-08-20',
+            'currency' => 'USD',
+        ])->assertCreated()->json('data');
+
+        $portdues = $this->postJson('/api/v1/service-items', [
+            'categoryId' => $this->harbourCat->id,
+            'code' => 'PORT-DUES-80',
+            'name' => 'Port Dues (10 Days)',
+            'pricingType' => 'gt_block_rate',
+            'unit' => 'period',
+            'formulaConfig' => [
+                'rate_per_gt' => '0.141',
+                'period_days' => 10,
+                'multiplier_pct' => 80,
+            ],
+            'isActive' => true,
+        ])->assertCreated()->json('data');
+        $this->assertSame(80, $portdues['formula_config']['multiplier_pct']);
+
+        // Override multiplierPct=50 and apply deductionAmount=40.51 on live price-quote:
+        // 1 * 1,993 * 0.141 * 50% = 140.51 - 40.51 = 100.00
+        $quote = $this->getJson(
+            "/api/v1/service-items/{$portdues['id']}/price-quote?job_order_id={$jo['id']}&service_date=2026-08-14&days=10&multiplierPct=50&deductionAmount=40.51&deductionNote=Already+invoiced+to+ASL+Shipyard"
+        )->assertOk()->json('data');
+        $this->assertSame('100.00', $quote['billing_amount']);
+        $this->assertStringContainsString('1 x 1,993 GR (Gross Ton) x USD 0.141 x 50% (10d)', (string) $quote['formula_text']);
+        $this->assertStringContainsString('- USD 40.51 (Already invoiced to ASL Shipyard)', (string) $quote['formula_text']);
+
+        // Store item with editable formulaParams and verify live update via PUT /job-order-items/{id}
+        $created = $this->postJson("/api/v1/job-orders/{$jo['id']}/items", [
+            'serviceItemId' => $portdues['id'],
+            'source' => 'contract',
+            'serviceDate' => '2026-08-14',
+            'formulaParams' => [
+                'days' => 10,
+                'multiplier_pct' => 50,
+                'deduction_amount' => '40.51',
+                'deduction_note' => 'Already invoiced to ASL Shipyard',
+            ],
+        ])->assertCreated()->json('data');
+        $this->assertSame('100.00', $created['billing_amount']);
+
+        $updated = $this->putJson("/api/v1/job-order-items/{$created['id']}", [
+            'formulaParams' => [
+                'days' => 10,
+                'multiplier_pct' => 80,
+                'deduction_amount' => 0,
+            ],
+        ])->assertOk()->json('data');
+        // 1 * 1,993 * 0.141 * 80% = 224.8104 => 224.81
+        $this->assertSame('224.81', $updated['billing_amount']);
+        $this->assertStringContainsString('x 80% (10d)', (string) $updated['formula_text']);
     }
 }

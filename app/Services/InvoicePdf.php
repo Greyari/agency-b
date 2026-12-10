@@ -116,8 +116,8 @@ final class InvoicePdf
      */
     public function data(Invoice $invoice): array
     {
-        // [Tahap 1] Muat relasi dasar (termasuk tanggal layanan item job sheet) & sumber snapshot
-        $invoice->loadMissing(['jobOrder', 'lines.item:id,service_date']);
+        // [Tahap 1] Muat relasi dasar (termasuk tanggal layanan item & catatan pembayaran) & sumber snapshot
+        $invoice->loadMissing(['jobOrder', 'lines.item:id,service_date', 'payments']);
         $snapshot = $invoice->issue_snapshot;
 
         if ($snapshot !== null) {
@@ -141,6 +141,9 @@ final class InvoicePdf
         $subtotal = Money::sum($invoice->lines->pluck('amount'));
         $advance = (! $isProforma && $invoice->advance_deduction !== null) ? Money::of($invoice->advance_deduction) : BigDecimal::zero();
         $netTotal = $subtotal->minus($advance);
+        $paid = Money::sum($invoice->payments->pluck('amount'));
+        $balance = $netTotal->minus($paid);
+        $hasPartialPayments = $paid->isPositive() && $balance->isPositive();
         $currency = $invoice->currency;
         [$rows, $lineMeta] = $this->linesAndMeta($invoice);
 
@@ -161,6 +164,8 @@ final class InvoicePdf
             'currency' => $currency,
             'subtotal' => Money::display($subtotal),
             'advanceDeduction' => $advance->isPositive() ? Money::display($advance) : null,
+            'paidAmount' => $hasPartialPayments ? Money::display($paid) : null,
+            'balanceDue' => $hasPartialPayments ? Money::display($balance) : null,
             'total' => Money::display($netTotal),
             'totalWords' => Money::toWords($netTotal, $currency),
             'bank' => $bank,
