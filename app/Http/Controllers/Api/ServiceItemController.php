@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\JobOrder;
 use App\Models\JobOrderItem;
 use App\Models\ServiceItem;
+use App\Models\ServiceItemPrice;
 use App\Services\CatalogPricing;
 use App\Services\JobSheetPricing;
 use Brick\Math\BigDecimal;
@@ -71,6 +72,17 @@ class ServiceItemController extends Controller
         ]);
 
         $query = ServiceItem::query()->with('category:id,name')->withCount('prices');
+
+        if ($request->boolean('includePrices')) {
+            $query->with([
+                'prices' => fn ($q) => $q
+                    ->with('client:id,name')
+                    ->orderByRaw('client_id IS NOT NULL')
+                    ->orderBy('currency')
+                    ->orderByDesc('valid_from')
+                    ->orderBy('id'),
+            ]);
+        }
 
         if (($ids = $this->idList($request)) !== null) {
             // PostgreSQL fails the whole query on a malformed uuid (22P02) instead of matching nothing.
@@ -279,7 +291,14 @@ class ServiceItemController extends Controller
      */
     private function withoutCosts(ServiceItem $item, bool $canSeeCosts): ServiceItem
     {
-        return $canSeeCosts ? $item : $item->makeHidden('default_fee_pct');
+        if (! $canSeeCosts) {
+            $item->makeHidden('default_fee_pct');
+            if ($item->relationLoaded('prices')) {
+                $item->prices->each(fn (ServiceItemPrice $price) => $price->makeHidden('fee_pct'));
+            }
+        }
+
+        return $item;
     }
 
     /**

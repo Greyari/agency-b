@@ -82,11 +82,11 @@ final class DemoDataSeederTest extends TestCase
         $this->assertSame(8, AgencyVessel::count());
         $this->assertSame(8, AgencyVessel::whereNotNull('default_client_id')->count());
         $this->assertSame(16, InvoiceLineCategory::count());
-        $this->assertSame(56, ServiceItem::count());
-        $this->assertSame(14, ServiceItem::where('quotation_section', 'I')->count());
+        $this->assertSame(54, ServiceItem::count());
+        $this->assertSame(12, ServiceItem::where('quotation_section', 'I')->count());
         $this->assertSame(32, ServiceItem::where('quotation_section', 'II')->count());
         $this->assertSame(10, ServiceItem::where('quotation_section', 'III')->count());
-        $this->assertGreaterThanOrEqual(70, ServiceItemPrice::count());
+        $this->assertGreaterThanOrEqual(54, ServiceItemPrice::count());
         $this->assertSame(9, JobOrder::count());
         $this->assertSame(1, JobOrder::where('status', 'appointed')->whereNotNull('appointed_at')->count());
         $this->assertSame(10, FollowUp::count());
@@ -143,7 +143,7 @@ final class DemoDataSeederTest extends TestCase
         $this->assertSame(6, User::count());
         $this->assertSame(5, Client::count());
         $this->assertSame(8, AgencyVessel::count());
-        $this->assertSame(56, ServiceItem::count());
+        $this->assertSame(54, ServiceItem::count());
         $this->assertSame(9, JobOrder::count());
         $this->assertSame(8, JobOrderCrew::count());
         $this->assertSame(7, Invoice::count());

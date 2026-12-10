@@ -34,6 +34,9 @@ enum ServicePricingType: string
     /** Tarif per jam bertingkat BP Batam 8-tier (Fixed + Var x GT x Jam, min 2.17 jam/way, konversi IDR->USD). */
     case TieredGtHourly = 'tiered_gt_hourly';
 
+    /** Rumus matematika bebas (Custom Formula) memakai variabel kapal (GT, hari, trip, jam, qty). */
+    case CustomFormula = 'custom_formula';
+
     /**
      * Menentukan apakah tipe harga ini menggunakan rumus tarif maritim otomatis.
      */
@@ -44,6 +47,7 @@ enum ServicePricingType: string
             self::FixedPlusGtMin,
             self::TieredGtFlat,
             self::TieredGtHourly,
+            self::CustomFormula,
         ], true);
     }
 

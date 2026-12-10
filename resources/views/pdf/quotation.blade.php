@@ -68,8 +68,7 @@
             text-align: center;
         }
         table.q-table td.col-no { width: 6%; text-align: center; }
-        table.q-table td.col-code { width: 13%; font-size: 7.5pt; }
-        table.q-table td.col-item { width: 41%; }
+        table.q-table td.col-item { width: 54%; }
         table.q-table td.col-rate { width: 40%; }
 
         table.tug-table th { font-size: 7.3pt; }
@@ -150,7 +149,6 @@
         <thead>
             <tr>
                 <th>No</th>
-                <th>Code</th>
                 <th>Description</th>
                 <th>Tariff / Rate ({{ $currency }})</th>
             </tr>
@@ -159,18 +157,14 @@
             @forelse ($section['items'] as $idx => $item)
                 <tr>
                     <td class="col-no">{{ $idx + 1 }}</td>
-                    <td class="col-code">{{ $item['code'] }}</td>
                     <td class="col-item">
                         <div class="strong">{{ $item['name'] }}</div>
-                        @if (filled($item['category'] ?? null))
-                            <div class="italic" style="font-size: 7.2pt; color: #444;">{{ $item['category'] }}</div>
-                        @endif
                     </td>
                     <td class="col-rate">{{ $item['tariff'] }}</td>
                 </tr>
             @empty
                 <tr>
-                    <td colspan="4" class="center italic">Tariffs as per official port authority / catalog schedule</td>
+                    <td colspan="3" class="center italic">Tariffs as per official port authority / catalog schedule</td>
                 </tr>
             @endforelse
         </tbody>

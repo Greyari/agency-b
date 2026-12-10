@@ -205,8 +205,11 @@ final class QuotationPdf
             ServicePricingType::CostPlusPercent => $this->handlingLabel($priceRow?->fee_pct ?? $item->default_fee_pct),
             ServicePricingType::GtBlockRate => $this->gtBlockLabel($config, $priceRow?->unit_price, $currency),
             ServicePricingType::FixedPlusGtMin => $this->fixedPlusGtLabel($config, $currency),
-            ServicePricingType::TieredGtFlat => '3-Band GR (Gross Ton) Tariff (USD 45.00 – 75.00 / Domestic IDR)',
+            ServicePricingType::TieredGtFlat => '3-Band GR (Gross Ton) Tariff (USD 20.00 – 30.00)',
             ServicePricingType::TieredGtHourly => 'BP Batam 8-Tier Schedule (min 2.17 hrs/way)',
+            ServicePricingType::CustomFormula => is_string($config['expression'] ?? null) && trim($config['expression']) !== ''
+                ? trim($config['expression'])
+                : 'Custom Formula',
             ServicePricingType::AdHoc => 'At Cost / Upon Request',
         };
 

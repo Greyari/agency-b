@@ -474,86 +474,65 @@ class DemoDataSeeder extends Seeder
         $catalogDefs = [
             // --- BAGIAN I: AGENCY SERVICES & GOVERNMENT DUES INCURRED ---
             'agency_fee' => [
-                'Agency Fee', 'AGENCY-FEE', 'Agency Fees (Monthly / Call)', ServicePricingType::FixedUnit, 'month', null, true, null,
+                'Agency Fee', 'AGENCY-FEE', 'Agency Fees (Monthly / Call)', ServicePricingType::FixedUnit, null, null, true, null,
                 [
                     ['USD', '900.00', null, 'Quotation I.1: Monthly agency fee (>30 days invoiced monthly)'],
-                    ['IDR', '11000000.00', null, 'Domestic / IDR monthly agency fee rate (after discount)'],
-                    ['SGD', '1250.00', null, 'SGD equivalent monthly agency fee'],
                 ],
             ],
             'pkka' => [
-                'Apply PKKA', 'PKKA-PROC', 'Apply PKKA (Sailing Routine Permit)', ServicePricingType::FixedUnit, 'permit', null, true, null,
+                'Apply PKKA', 'PKKA-PROC', 'Apply PKKA (Sailing Routine Permit)', ServicePricingType::FixedUnit, null, null, true, null,
                 [
-                    ['USD', '100.00', null, 'Quotation I.2: Foreign flag vessel, per vessel & movement (Arrival/Departure/Shifting/Sea Trial/Dahsuskim)'],
-                    ['IDR', '4340000.00', null, 'PKKA routine permit rate in IDR (Shifting / Departure)'],
+                    ['USD', '100.00', null, 'Quotation I.2: Foreign flag vessel, per vessel & movement'],
                 ],
             ],
             'ciqp' => [
-                'Clearance In/Out CIQP', 'CIQP-CLR', 'Inward/Outward CIQP Clearance', ServicePricingType::FixedUnit, 'call', null, true, null,
+                'Clearance In/Out CIQP', 'CIQP-CLR', 'Inward/Outward CIQP Clearance', ServicePricingType::FixedUnit, null, null, true, null,
                 [
-                    ['USD', '1100.00', null, 'Quotation I.3: Incl. CIQP onboard inspection at Anchorage; 24h validity'],
-                    ['IDR', '11250000.00', null, 'Outward/Inward CIQP clearance in IDR'],
-                ],
-            ],
-            'ciqp_one' => [
-                'Clearance In/Out CIQP', 'CIQP-ONE', 'Inward or Outward CIQP Clearance (One-Way)', ServicePricingType::FixedUnit, 'way', null, true, null,
-                [
-                    ['USD', '550.00', null, 'Single-way Inward or Outward CIQP clearance (observed on 0035 / 0063)'],
+                    ['USD', '1100.00', null, 'Quotation I.3: Incl. CIQP onboard inspection at Anchorage'],
                 ],
             ],
             'pilotage' => [
-                'Pilotage & Tug Escort', 'PILOTAGE', 'Pilotage (Fixed US$106 + Variable US$0.037/GT, Min US$185/trip)', ServicePricingType::FixedPlusGtMin, 'trip', null, true,
+                'Pilotage & Tug Escort', 'PILOTAGE', 'Pilotage (Fixed US$106 + Variable US$0.037/GT, Min US$185/trip)', ServicePricingType::FixedPlusGtMin, null, null, true,
                 ['fixed_fee' => '106.00', 'var_rate' => '0.037', 'min_per_trip' => '185.00'],
                 [
                     ['USD', '0.037', null, 'Quotation I.4: Fixed = US$106.00 + Variable = GT x US$0.037; Minimum US$185.00/trip'],
-                    ['IDR', '488.00', null, 'IDR Pilotage: Fixed = IDR 1,399,200 + Variable = GT x IDR 488; Minimum IDR 2,400,000/trip'],
                 ],
             ],
             'pob_prem' => [
-                'Pilot On Board Premium', 'POB-PREM', 'Pilot On Board Premium (Arrival & Departure)', ServicePricingType::FixedUnit, 'call', null, true, null,
+                'Pilot On Board Premium', 'POB-PREM', 'Pilot On Board Premium (Arrival & Departure)', ServicePricingType::FixedUnit, null, null, true, null,
                 [
                     ['USD', '500.00', null, 'Quotation I.5: Pilot On Board Premium for Arrival & Departure'],
-                    ['IDR', '7750000.00', null, 'Pilot On Board Premium Arrival & Departure in IDR'],
-                ],
-            ],
-            'pob_way' => [
-                'Pilot On Board Premium', 'POB-WAY', 'Pilot On Board Premium (One-Way)', ServicePricingType::FixedUnit, 'way', null, true, null,
-                [
-                    ['USD', '250.00', null, 'Single-way Arrival or Departure Pilot On Board Premium'],
-                    ['IDR', '3875000.00', null, 'Single-way Pilot On Board Premium in IDR'],
                 ],
             ],
             'port_dues' => [
-                'Port Dues/Labuh', 'PORT-DUES', 'Port Dues — Anchoring Dues (10-day block x GT x US$0.11)', ServicePricingType::GtBlockRate, 'block', null, true,
+                'Port Dues/Labuh', 'PORT-DUES', 'Port Dues — Anchoring Dues (10-day block x GT x US$0.11)', ServicePricingType::GtBlockRate, null, null, true,
                 ['period_days' => 10, 'rate_per_gt' => '0.11'],
                 [
                     ['USD', '0.11', null, 'Quotation I.6a: ceil(net_anchorage_days / 10) x GT x US$0.11 x 100% per vessel; dock/shipyard days excluded'],
-                    ['IDR', '1452.00', null, 'IDR Anchoring Dues: (10-day block) x GT x IDR 1,452 x 100% per vessel; dock days excluded'],
                 ],
             ],
             'moor_dues' => [
-                'Port Dues/Labuh', 'MOOR-DUES', 'Port Dues — Mooring/Berthage Dues (day x GT x US$0.10 x 50%)', ServicePricingType::AdHoc, 'day', null, false, null,
+                'Port Dues/Labuh', 'MOOR-DUES', 'Port Dues — Mooring/Berthage Dues (day x GT x US$0.10 x 50%)', ServicePricingType::AdHoc, null, null, false, null,
                 [
                     ['USD', null, null, 'Quotation I.6b: Suspended since Nov 2021 pending official authority letter'],
                 ],
             ],
             'escort_tug' => [
-                'Pilotage & Tug Escort', 'ESCORT-TUG', 'Escort / Assist Tug (BP Batam 8-Tier GT Schedule, min 2.17h/way)', ServicePricingType::TieredGtHourly, 'movement', null, true,
+                'Pilotage & Tug Escort', 'ESCORT-TUG', 'Escort / Assist Tug (BP Batam 8-Tier GT Schedule, min 2.17h/way)', ServicePricingType::TieredGtHourly, null, null, true,
                 ['min_hours_per_way' => '2.17', 'tariff_currency' => 'IDR', 'default_ways' => 1],
                 [
-                    ['USD', null, null, 'Quotation I.7: BP Batam 8-tier GT schedule (Foreign Var IDR 120/GT, Fixed IDR 3.06M-30.93M; Domestic Var IDR 10/GT, Fixed IDR 481.5k-3.62M), min 2.17 hrs/way, converted IDR->USD'],
+                    ['USD', null, null, 'Quotation I.7: BP Batam 8-tier GT schedule, min 2.17 hrs/way, converted IDR->USD'],
                 ],
             ],
             'lightdues' => [
-                'Lightdues & VTS', 'LIGHT-DUES', 'Lightdues / Navigation (30-day block x GT x US$0.034)', ServicePricingType::GtBlockRate, 'block', null, true,
+                'Lightdues & VTS', 'LIGHT-DUES', 'Lightdues / Navigation (30-day block x GT x US$0.034)', ServicePricingType::GtBlockRate, null, null, true,
                 ['period_days' => 30, 'rate_per_gt' => '0.034'],
                 [
                     ['USD', '0.034', null, 'Quotation I.8: ceil(days / 30) x GT x US$0.034'],
-                    ['IDR', '503.00', null, 'IDR Lightdues: (30-day block) x GT x IDR 503'],
                 ],
             ],
             'vts' => [
-                'Lightdues & VTS', 'VTS-FEE', 'Vessel Traffic Service (VTS: USD 20 / 25 / 30 by GT)', ServicePricingType::TieredGtFlat, 'call', null, true,
+                'Lightdues & VTS', 'VTS-FEE', 'Vessel Traffic Service (VTS: USD 20 / 25 / 30 by GT)', ServicePricingType::TieredGtFlat, null, null, true,
                 [
                     'tariff_currency' => 'USD',
                     'tiers' => [
@@ -564,7 +543,6 @@ class DemoDataSeeder extends Seeder
                 ],
                 [
                     ['USD', null, null, 'Quotation I.9: Schedule I (1-5,000 GT) = USD 20.00; Schedule II (5,001-10,000 GT) = USD 25.00; Schedule III (>10,000 GT) = USD 30.00'],
-                    ['IDR', '295840.00', null, 'IDR VTS: 1-5,000 GT = IDR 295,840.00'],
                 ],
             ],
             'cargo_clr' => [
@@ -598,17 +576,15 @@ class DemoDataSeeder extends Seeder
                 [['USD', '70.00', null, 'Quotation II.1c: Arrange officer on board the vessel for test']],
             ],
             'hotel_quar_jkt' => [
-                'Hotel Accomodation', 'HOTEL-QUAR-JKT', 'Quarantine Hotel — Jakarta (+15% handling)', ServicePricingType::CostPlusPercent, 'stay', '15.00', true, null,
+                'Hotel Accomodation', 'HOTEL-QUAR-JKT', 'Quarantine Hotel — Jakarta (+15% handling)', ServicePricingType::CostPlusPercent, null, '15.00', true, null,
                 [
                     ['USD', null, '15.00', 'Quotation II.2a: 15% agent handling fee for quarantine hotel at Jakarta (see Appendix 1)'],
-                    ['IDR', null, '15.00', 'Quotation II.2a: Quarantine hotel Jakarta + 15% handling'],
                 ],
             ],
             'hotel_quar_btm' => [
-                'Hotel Accomodation', 'HOTEL-QUAR-BTM', 'Quarantine Hotel — Batam (+15% handling)', ServicePricingType::CostPlusPercent, 'stay', '15.00', true, null,
+                'Hotel Accomodation', 'HOTEL-QUAR-BTM', 'Quarantine Hotel — Batam (+15% handling)', ServicePricingType::CostPlusPercent, null, '15.00', true, null,
                 [
                     ['USD', null, '15.00', 'Quotation II.2b: 15% agent handling fee for quarantine hotel at Batam (see Appendix 1)'],
-                    ['IDR', null, '15.00', 'Quotation II.2b: Quarantine hotel Batam + 15% handling'],
                 ],
             ],
             'visa_c13' => [
@@ -700,31 +676,27 @@ class DemoDataSeeder extends Seeder
                 [['USD', '100.00', null, 'Quotation II.7e: Boat charges to anchorage area (Sekupang Anchorage Area)']],
             ],
             'hospital' => [
-                'Hospitalization', 'HOSP-MED', 'Crew Hospitalization / Medical Handling (+18% handling)', ServicePricingType::CostPlusPercent, 'case', '18.00', true, null,
+                'Hospitalization', 'HOSP-MED', 'Crew Hospitalization / Medical Handling (+18% handling)', ServicePricingType::CostPlusPercent, null, '18.00', true, null,
                 [
                     ['USD', null, '18.00', 'Quotation II.8: 18% agent handling fee for crew hospitalization (total bills)'],
-                    ['IDR', null, '18.00', 'Quotation II.8: Crew hospitalization total bills + 18% handling'],
                 ],
             ],
             'hotel_btm_incl' => [
-                'Hotel Accomodation', 'HOTEL-BTM-INCL', 'Non-Quarantine Hotel Batam (incl. Transport, +15% handling)', ServicePricingType::CostPlusPercent, 'stay', '15.00', true, null,
+                'Hotel Accomodation', 'HOTEL-BTM-INCL', 'Non-Quarantine Hotel Batam (incl. Transport, +15% handling)', ServicePricingType::CostPlusPercent, null, '15.00', true, null,
                 [
                     ['USD', null, '15.00', 'Quotation II.9: Holiday Inn, Harris Resort Waterfront, Batam City Hotel, OS Hotel Tanjung Uncang (+15% handling, incl. transport)'],
-                    ['IDR', null, '15.00', 'Quotation II.9: Batam non-quarantine hotel incl. transport + 15% handling'],
                 ],
             ],
             'hotel_btm_excl' => [
-                'Hotel Accomodation', 'HOTEL-BTM-EXCL', 'Non-Quarantine Hotel Batam (excl. Transport, +15% handling)', ServicePricingType::CostPlusPercent, 'stay', '15.00', true, null,
+                'Hotel Accomodation', 'HOTEL-BTM-EXCL', 'Non-Quarantine Hotel Batam (excl. Transport, +15% handling)', ServicePricingType::CostPlusPercent, null, '15.00', true, null,
                 [
                     ['USD', null, '15.00', 'Quotation II.10: Marriott Hotel, Swiss-Belhotel Harbourbay, Asialink (+15% handling, excl. transport)'],
-                    ['IDR', null, '15.00', 'Quotation II.10: Batam non-quarantine hotel excl. transport + 15% handling'],
                 ],
             ],
             'air_ticket' => [
-                'Air Ticket', 'AIR-TKT', 'Air Ticket (Jakarta - Batam, +15% handling)', ServicePricingType::CostPlusPercent, 'ticket', '15.00', true, null,
+                'Air Ticket', 'AIR-TKT', 'Air Ticket (Jakarta - Batam, +15% handling)', ServicePricingType::CostPlusPercent, null, '15.00', true, null,
                 [
                     ['USD', null, '15.00', 'Quotation II.11: 15% agent handling fee for air ticket Jakarta-Batam (total bills)'],
-                    ['IDR', null, '15.00', 'Quotation II.11: Air ticket Jakarta-Batam + 15% handling'],
                 ],
             ],
 
@@ -830,36 +802,8 @@ class DemoDataSeeder extends Seeder
             }
         }
 
-        // [Tahap 3] Tambahkan tarif khusus klien & discount_pct (Jasa Merin 5%, Keyfield 15%, Yew Choon)
-        $clientPrices = [
-            [$items['agency_fee']->id, $clients['jasamerin']->id, 'USD', '789.47', null, '5.00', 'Jasa Merin contracted monthly rate (USD 750.00 after disc. 5%)'],
-            [$items['ciqp']->id, $clients['jasamerin']->id, 'USD', '1000.00', null, '5.00', 'Jasa Merin Inward/Outward CIQP (USD 950.00 after disc. 5%)'],
-            [$items['pkka']->id, $clients['jasamerin']->id, 'USD', '100.00', null, '5.00', 'Jasa Merin PKKA (USD 95.00 after disc. 5%)'],
-            [$items['immig_lop']->id, $clients['jasamerin']->id, 'USD', '140.00', null, '5.00', 'Jasa Merin Immigration Report / LOP (USD 133.00 after disc. 5%)'],
-            [$items['hospital']->id, $clients['jasamerin']->id, 'USD', null, '15.00', null, 'Jasa Merin hospitalization 15% handling per actual invoice 0354'],
-            [$items['hospital']->id, $clients['keyfield']->id, 'USD', null, '15.00', null, 'Keyfield hospitalization 15% handling per actual invoice 0035'],
-            [$items['agency_fee']->id, $clients['yewchoon']->id, 'USD', '1000.00', null, null, 'Yew Choon standard proforma agency fee'],
-            [$items['ciqp']->id, $clients['yewchoon']->id, 'USD', '1450.00', null, null, 'Yew Choon tug+barge CIQP clearance'],
-            [$items['pkka']->id, $clients['yewchoon']->id, 'USD', '280.00', null, null, 'Yew Choon PKKA proforma rate'],
-        ];
-
-        foreach ($clientPrices as [$itemId, $clientId, $currency, $unitPrice, $feePct, $discountPct, $notes]) {
-            $price = new ServiceItemPrice([
-                'service_item_id' => $itemId,
-                'client_id' => $clientId,
-                'currency' => $currency,
-                'unit_price' => $unitPrice,
-                'fee_pct' => $feePct,
-                'discount_pct' => $discountPct,
-                'valid_from' => $validFrom,
-                'valid_to' => null,
-                'notes' => $notes,
-            ]);
-            $price->created_by = $admin->name;
-            $price->updated_by = $admin->name;
-            $price->save();
-        }
-
+        // [Tahap 3] Master Daftar Tarif hanya menyimpan harga patokan umum USD sesuai General Quotation PDF
+        // (diskon diterapkan saat pembuatan invoice, bukan pada master tarif).
         return compact('categories', 'items');
     }
 
@@ -934,11 +878,11 @@ class DemoDataSeeder extends Seeder
         ]);
 
         $jo1Items = $this->addItems($jo1, $catalog, $users, $twoMonthsAgo->toDateString(), [
-            ['ciqp_one', JobOrderItemSource::Contract, '1.000', '550.00', null, null, null, null, null, null, 'inline', '550.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Outward clearance for Customs Immigration Quarantine and Port'],
+            ['ciqp', JobOrderItemSource::Contract, '0.500', '1100.00', null, null, null, null, null, null, 'inline', '550.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Outward clearance for Customs Immigration Quarantine and Port'],
             ['agency_fee', JobOrderItemSource::Contract, '2.000', '900.00', null, null, null, null, null, null, 'inline', '1800.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, "2 Months Agency Fee (21.06.2026 - 18.08.2026)\nUS$ 900.00/month"],
             ['port_dues', JobOrderItemSource::Contract, '4.000', '0.11', '480.00', null, null, null, null, null, 'inline', $jo1Port['billing_amount'], false, PriceSource::GeneralPrice, null, null, 15, ['days' => 48, 'dock_days_excluded' => 15], $jo1Port['formula_text'], 'Portdues KEYFIELD JOYFUL (01.07.2026 - 18.08.2026)'],
             ['pilotage', JobOrderItemSource::Contract, '5.000', '0.037', '810.00', null, null, null, null, null, 'inline', $jo1Pilot['billing_amount'], false, PriceSource::GeneralPrice, null, null, 0, ['trips' => 5], $jo1Pilot['formula_text'], 'Pilotage KEYFIELD JOYFUL (Sea Trial + Departure)'],
-            ['pob_way', JobOrderItemSource::Contract, '5.000', '250.00', null, null, null, null, null, null, 'inline', '1250.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Pilot On Board Premium (2x Departure/Arrival + Departure)'],
+            ['pob_prem', JobOrderItemSource::Contract, '2.500', '500.00', null, null, null, null, null, null, 'inline', '1250.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Pilot On Board Premium (2x Departure/Arrival + Departure)'],
             ['lightdues', JobOrderItemSource::Contract, '2.000', '0.034', '100.00', null, null, null, null, null, 'inline', $jo1Light['billing_amount'], false, PriceSource::GeneralPrice, null, null, 0, ['days' => 48], $jo1Light['formula_text'], 'Lightdues 01.07.2026 - 18.08.2026'],
             ['vts', JobOrderItemSource::Contract, '1.000', null, null, null, null, null, null, null, 'inline', $jo1Vts['billing_amount'], false, PriceSource::GeneralPrice, null, null, 0, ['gt' => '1676'], $jo1Vts['formula_text'], 'Vessel Traffic Service'],
             ['sea_trial', JobOrderItemSource::ByRequest, '2.000', null, '1350.00', null, null, null, null, null, 'inline', '1600.00', true, PriceSource::Manual, '2x Sea Trial Permit @ US$ 800.00', null, 0, null, null, 'Apply Sea Trial Permit (2 movements)'],
@@ -1009,12 +953,12 @@ class DemoDataSeeder extends Seeder
         ]);
 
         $jo2Items = $this->addItems($jo2, $catalog, $users, $lastMonth->toDateString(), [
-            ['ciqp_one', JobOrderItemSource::Contract, '1.000', '550.00', null, null, null, null, null, null, 'inline', '550.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Inward clearance for Customs Immigration Quarantine and Port'],
+            ['ciqp', JobOrderItemSource::Contract, '0.500', '1100.00', null, null, null, null, null, null, 'inline', '550.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Inward clearance for Customs Immigration Quarantine and Port'],
             ['agency_fee', JobOrderItemSource::Contract, '1.000', '900.00', null, null, null, null, null, null, 'inline', '900.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Agency Fee — Mercury 5 towing PB-11'],
             ['port_dues', JobOrderItemSource::Contract, '4.000', '0.11', '190.00', null, null, null, null, null, 'inline', $jo2PortTug['billing_amount'], false, PriceSource::GeneralPrice, null, null, 0, ['days' => 31, 'gt' => '486'], $jo2PortTug['formula_text'], 'Portdues Mercury 5 (06.08.2026 - 05.09.2026)'],
             ['pilotage', JobOrderItemSource::Contract, '1.000', '0.037', '360.00', null, null, null, null, null, 'inline', $jo2Pilot['billing_amount'], false, PriceSource::GeneralPrice, null, null, 0, ['trips' => 1, 'gt' => '8350'], $jo2Pilot['formula_text'], 'Pilotage Arrival (Mercury 5 + PB-11 combined 8,350 GT)'],
             ['escort_tug', JobOrderItemSource::Contract, '3.170', null, '1680.00', 'IDR', '26549637.60', '14000.000000', null, null, 'inline', $jo2Escort['billing_amount'], false, PriceSource::GeneralPrice, null, null, 0, ['gt' => '7864', 'hours' => '3.17', 'exchange_rate' => '14000'], $jo2Escort['formula_text'], 'Escort Tug Arrival (PB-11 7,864 GT, 3.17 hrs BP Batam)'],
-            ['pob_way', JobOrderItemSource::Contract, '1.000', '250.00', null, null, null, null, null, null, 'inline', '250.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Pilot On Board Premium for arrival'],
+            ['pob_prem', JobOrderItemSource::Contract, '0.500', '500.00', null, null, null, null, null, null, 'inline', '250.00', false, PriceSource::GeneralPrice, null, null, 0, null, null, 'Pilot On Board Premium for arrival'],
             ['sscec_std', JobOrderItemSource::ByRequest, '2.000', null, '400.00', null, null, null, null, null, 'inline', '470.00', true, PriceSource::Manual, '2 vessels @ US$ 235.00', null, 0, null, null, 'Apply SSCEC for Mercury 5 & PB-11'],
             ['sign_off', JobOrderItemSource::ByRequest, '15.000', '25.00', null, null, null, null, null, null, 'inline', '375.00', false, PriceSource::GeneralPrice, null, 'Gaturian Jojelabie Pabilada (15 crew)', 0, null, null, 'Sign off at Crew Passport (15 crew)'],
             ['epo_btm', JobOrderItemSource::ByRequest, '3.000', '160.00', null, null, null, null, null, null, 'inline', '480.00', false, PriceSource::GeneralPrice, null, 'Saren Melvin Francisco (3 crew)', 0, null, null, 'Apply E.P.O (Exit Permit Only) via Batam (3 crew)'],

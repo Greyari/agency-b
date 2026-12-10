@@ -74,6 +74,7 @@ final class MaritimeTariff
             ServicePricingType::FixedPlusGtMin => $this->fixedPlusGtMin($context),
             ServicePricingType::TieredGtFlat => $this->tieredGtFlat($context),
             ServicePricingType::TieredGtHourly => $this->tieredGtHourly($context),
+            ServicePricingType::CustomFormula => $this->customFormula($context),
             default => ['billing_amount' => null, 'formula_text' => null],
         };
     }
@@ -333,6 +334,217 @@ final class MaritimeTariff
         );
 
         return ['billing_amount' => $amount, 'formula_text' => $formula];
+    }
+
+    /**
+     * Rumus bebas (`custom_formula`): mengevaluasi ekspresi matematika aman
+     * (tanpa `eval`) menggunakan variabel kapal (`GT`, `hari`/`days`, `trip`/`trips`,
+     * `jam`/`hours`, `qty`, `loa`).
+     *
+     * @param  array<string, mixed>  $ctx
+     * @return array{billing_amount: string|null, formula_text: string|null}
+     */
+    private function customFormula(array $ctx): array
+    {
+        $config = $ctx['config'] ?? [];
+        $params = $ctx['params'] ?? [];
+        $expression = is_string($config['expression'] ?? null) ? trim($config['expression']) : '';
+
+        if ($expression === '') {
+            return ['billing_amount' => null, 'formula_text' => null];
+        }
+
+        $gt = (float) ($params['gt'] ?? $ctx['gt'] ?? 0);
+        $days = (float) ($params['days'] ?? 1);
+        $trips = (float) ($params['trips'] ?? $ctx['qty'] ?? 1);
+        $hours = (float) ($params['hours'] ?? 1);
+        $qty = (float) ($ctx['qty'] ?? 1);
+        $loa = (float) ($params['loa'] ?? 0);
+
+        $vars = [
+            'gt' => $gt,
+            'gr' => $gt,
+            'hari' => $days,
+            'days' => $days,
+            'trip' => $trips,
+            'trips' => $trips,
+            'jam' => $hours,
+            'hours' => $hours,
+            'qty' => $qty,
+            'loa' => $loa,
+        ];
+
+        $evaluated = $this->evaluateSafeExpression($expression, $vars);
+        if ($evaluated === null || ! is_finite($evaluated) || $evaluated < 0) {
+            return ['billing_amount' => null, 'formula_text' => $expression];
+        }
+
+        $currency = (string) ($ctx['currency'] ?? 'USD');
+        $raw = BigDecimal::of(number_format($evaluated, 6, '.', ''));
+        $discountPct = $this->decimalOrNull($ctx['discount_pct'] ?? null);
+        $deduction = $this->resolveDeduction($params);
+        $amount = $this->finalize($raw, $discountPct, $deduction);
+
+        $formula = sprintf(
+            '%s = %s %s%s%s',
+            $expression,
+            $currency,
+            $amount,
+            $this->discountSuffix($discountPct),
+            $this->deductionSuffix($currency, $deduction, $params['deduction_note'] ?? null),
+        );
+
+        return ['billing_amount' => $amount, 'formula_text' => $formula];
+    }
+
+    /**
+     * Parser aritmetika recursive-descent aman (tanpa `eval`) untuk `+ - * / ( )`,
+     * angka desimal, variabel, serta fungsi `ceil`, `floor`, `round`, `max`, `min`.
+     *
+     * @param  array<string, float>  $vars
+     */
+    private function evaluateSafeExpression(string $expr, array $vars): ?float
+    {
+        $normalized = str_replace(['×', '÷', ','], ['*', '/', ','], $expr);
+        preg_match_all('/\d+(?:\.\d+)?|[a-zA-Z_][a-zA-Z0-9_]*|[+\-*\/(),]|\S/', $normalized, $matches);
+        $tokens = $matches[0] ?? [];
+        if ($tokens === []) {
+            return null;
+        }
+
+        $pos = 0;
+        $count = count($tokens);
+
+        $parseExpr = null;
+        $parseTerm = null;
+        $parseFactor = null;
+
+        $parseFactor = function () use (&$pos, $count, $tokens, $vars, &$parseExpr, &$parseFactor): ?float {
+            if ($pos >= $count) {
+                return null;
+            }
+
+            $tok = $tokens[$pos];
+
+            if ($tok === '+') {
+                $pos++;
+
+                return $parseFactor();
+            }
+
+            if ($tok === '-') {
+                $pos++;
+                $val = $parseFactor();
+
+                return $val === null ? null : -$val;
+            }
+
+            if ($tok === '(') {
+                $pos++;
+                $val = $parseExpr();
+                if ($val === null || $pos >= $count || $tokens[$pos] !== ')') {
+                    return null;
+                }
+                $pos++;
+
+                return $val;
+            }
+
+            if (is_numeric($tok)) {
+                $pos++;
+
+                return (float) $tok;
+            }
+
+            if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $tok) === 1) {
+                $name = strtolower($tok);
+                $pos++;
+
+                if ($pos < $count && $tokens[$pos] === '(') {
+                    $pos++;
+                    $args = [];
+                    if ($pos < $count && $tokens[$pos] !== ')') {
+                        while (true) {
+                            $arg = $parseExpr();
+                            if ($arg === null) {
+                                return null;
+                            }
+                            $args[] = $arg;
+                            if ($pos < $count && $tokens[$pos] === ',') {
+                                $pos++;
+
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    if ($pos >= $count || $tokens[$pos] !== ')') {
+                        return null;
+                    }
+                    $pos++;
+
+                    return match ($name) {
+                        'ceil' => count($args) === 1 ? ceil($args[0]) : null,
+                        'floor' => count($args) === 1 ? floor($args[0]) : null,
+                        'round' => count($args) === 1 ? round($args[0]) : null,
+                        'max' => count($args) >= 2 ? max($args) : null,
+                        'min' => count($args) >= 2 ? min($args) : null,
+                        default => null,
+                    };
+                }
+
+                return array_key_exists($name, $vars) ? $vars[$name] : null;
+            }
+
+            return null;
+        };
+
+        $parseTerm = function () use (&$pos, $count, $tokens, &$parseFactor): ?float {
+            $left = $parseFactor();
+            if ($left === null) {
+                return null;
+            }
+
+            while ($pos < $count && ($tokens[$pos] === '*' || $tokens[$pos] === '/')) {
+                $op = $tokens[$pos++];
+                $right = $parseFactor();
+                if ($right === null) {
+                    return null;
+                }
+                if ($op === '*') {
+                    $left *= $right;
+                } else {
+                    if ($right == 0.0) {
+                        return null;
+                    }
+                    $left /= $right;
+                }
+            }
+
+            return $left;
+        };
+
+        $parseExpr = function () use (&$pos, $count, $tokens, &$parseTerm): ?float {
+            $left = $parseTerm();
+            if ($left === null) {
+                return null;
+            }
+
+            while ($pos < $count && ($tokens[$pos] === '+' || $tokens[$pos] === '-')) {
+                $op = $tokens[$pos++];
+                $right = $parseTerm();
+                if ($right === null) {
+                    return null;
+                }
+                $left = $op === '+' ? $left + $right : $left - $right;
+            }
+
+            return $left;
+        };
+
+        $result = $parseExpr();
+
+        return $pos === $count ? $result : null;
     }
 
     // ============================================================================
