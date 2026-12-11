@@ -125,6 +125,61 @@ final class InvoiceDrafts
         });
     }
 
+    /**
+     * Membuat versi baru (`v2`, `v3`, ...) dari invoice yang sudah ada pada job order yang sama.
+     *
+     * @param  Invoice  $source  Invoice versi sebelumnya
+     * @param  array<string, mixed>  $header  Atribut header snake_case
+     * @param  list<array<string, mixed>>  $lines  Payload baris baru
+     * @param  string|null  $by  Nama pembuat versi
+     * @return Invoice Model versi baru tersimpan
+     */
+    public function createVersion(Invoice $source, array $header, array $lines, ?string $by): Invoice
+    {
+        return DB::transaction(function () use ($source, $header, $lines, $by) {
+            $lockedJob = JobOrder::whereKey($source->job_order_id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedJob->status === 'lost') {
+                $this->fail('jobOrderId', 'A lost job order cannot be invoiced.');
+            }
+
+            // Cari angka revision tertinggi pada rantai versi ini
+            $allInJob = Invoice::where('job_order_id', $lockedJob->id)
+                ->get(['id', 'revision', 'revises_invoice_id', 'invoice_number'])
+                ->keyBy('id');
+
+            $maxRev = $source->revision;
+            foreach ($allInJob as $row) {
+                if ($source->invoice_number !== null && $row->invoice_number === $source->invoice_number) {
+                    $maxRev = max($maxRev, $row->revision);
+                } elseif ($row->revises_invoice_id === $source->id || $row->id === $source->revises_invoice_id) {
+                    $maxRev = max($maxRev, $row->revision);
+                }
+            }
+            $nextRevision = $maxRev + 1;
+
+            $type = $header['type'] ?? $source->type;
+            $rows = $this->resolveLines($lockedJob, null, $lines, $type);
+            $resolvedHeader = $this->resolveHeaderAdvance($lockedJob, $type, $header, collect($rows)->pluck('amount')->all());
+
+            $invoice = new Invoice([
+                ...$resolvedHeader,
+                'job_order_id' => $lockedJob->id,
+                'revises_invoice_id' => $source->id,
+                'invoice_number' => $header['invoice_number'] ?? $source->invoice_number,
+                'status' => 'draft',
+                'revision' => $nextRevision,
+                'currency' => $lockedJob->currency,
+            ]);
+            $invoice->created_by = $by;
+            $invoice->save();
+
+            $this->writeLines($invoice, $rows);
+
+            return $invoice->fresh();
+        });
+    }
+
     // ============================================================================
     // 2. RESOLUSI & PENYIMPANAN BARIS TAGIHAN (PRIVATE HELPERS)
     // ============================================================================
@@ -222,7 +277,43 @@ final class InvoiceDrafts
                 $kind = $line['lineKind'] ?? 'discount';
 
                 if (in_array($kind, ['group_header', 'note'], true)) {
-                    if ($hasPercent) {
+                    if (in_array($kind, ['item', 'sub_item', 'handling_fee'], true)) {
+                    if (blank($line['description'] ?? null)) {
+                        $this->fail("lines.$i.description", 'A tariff line needs a description.');
+                    }
+
+                    if (! $hasAmount || Money::of($line['amount'])->isNegative()) {
+                        $this->fail("lines.$i.amount", 'A tariff line must have a non-negative amount.');
+                    }
+
+                    $rowIdx = count($rows);
+                    $inputIndexToRow[$i] = $rowIdx;
+                    $qtyVal = isset($line['qty']) && $line['qty'] !== '' ? (string) $line['qty'] : '1.000';
+                    $unitPriceVal = isset($line['unitPrice']) && $line['unitPrice'] !== ''
+                        ? Money::format(Money::of($line['unitPrice']))
+                        : Money::format(Money::of($line['amount']));
+
+                    $rows[] = [
+                        'job_order_item_id' => null,
+                        'parent_line_id' => $line['parentLineId'] ?? null,
+                        '_parent_row' => $parentIdx !== null ? ($inputIndexToRow[$parentIdx] ?? null) : null,
+                        'line_kind' => $kind,
+                        'service_date' => $line['serviceDate'] ?? null,
+                        'crew_name' => $line['crewName'] ?? null,
+                        'formula_text' => $line['formulaText'] ?? null,
+                        'discount_pct' => $line['discountPct'] ?? null,
+                        'description' => $line['description'],
+                        'qty' => $qtyVal,
+                        'unit_price' => $unitPriceVal,
+                        'amount' => Money::format(Money::of($line['amount'])),
+                        'category_id' => $line['categoryId'] ?? null,
+                        'sort_order' => $rowIdx,
+                    ];
+
+                    continue;
+                }
+
+                if ($hasPercent) {
                         $this->fail("lines.$i.percent", 'A section header or note cannot carry a percentage.');
                     }
 
@@ -250,6 +341,42 @@ final class InvoiceDrafts
                         'unit_price' => null,
                         'amount' => '0.00',
                         'category_id' => null,
+                        'sort_order' => $rowIdx,
+                    ];
+
+                    continue;
+                }
+
+                if (in_array($kind, ['item', 'sub_item', 'handling_fee'], true)) {
+                    if (blank($line['description'] ?? null)) {
+                        $this->fail("lines.$i.description", 'A tariff line needs a description.');
+                    }
+
+                    if (! $hasAmount || Money::of($line['amount'])->isNegative()) {
+                        $this->fail("lines.$i.amount", 'A tariff line must have a non-negative amount.');
+                    }
+
+                    $rowIdx = count($rows);
+                    $inputIndexToRow[$i] = $rowIdx;
+                    $qtyVal = isset($line['qty']) && $line['qty'] !== '' ? (string) $line['qty'] : '1.000';
+                    $unitPriceVal = isset($line['unitPrice']) && $line['unitPrice'] !== ''
+                        ? Money::format(Money::of($line['unitPrice']))
+                        : Money::format(Money::of($line['amount']));
+
+                    $rows[] = [
+                        'job_order_item_id' => null,
+                        'parent_line_id' => $line['parentLineId'] ?? null,
+                        '_parent_row' => $parentIdx !== null ? ($inputIndexToRow[$parentIdx] ?? null) : null,
+                        'line_kind' => $kind,
+                        'service_date' => $line['serviceDate'] ?? null,
+                        'crew_name' => $line['crewName'] ?? null,
+                        'formula_text' => $line['formulaText'] ?? null,
+                        'discount_pct' => $line['discountPct'] ?? null,
+                        'description' => $line['description'],
+                        'qty' => $qtyVal,
+                        'unit_price' => $unitPriceVal,
+                        'amount' => Money::format(Money::of($line['amount'])),
+                        'category_id' => $line['categoryId'] ?? null,
                         'sort_order' => $rowIdx,
                     ];
 

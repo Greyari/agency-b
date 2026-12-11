@@ -199,7 +199,14 @@ class ServiceItemController extends Controller
      */
     public function priceQuote(Request $request, ServiceItem $item, CatalogPricing $pricing, JobSheetPricing $sheetPricing): JsonResponse
     {
-        // [Tahap 1] Validasi UUID job order aktif, tanggal layanan, serta parameter formula opsional
+        // [Tahap 1] Normalisasi camelCase/snake_case dan validasi parameter kutipan
+        if (! $request->filled('job_order_id') && $request->filled('jobOrderId')) {
+            $request->merge(['job_order_id' => $request->query('jobOrderId')]);
+        }
+        if (! $request->filled('service_date') && $request->filled('serviceDate')) {
+            $request->merge(['service_date' => $request->query('serviceDate')]);
+        }
+
         $data = $request->validate([
             'job_order_id' => ['bail', 'required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
             'service_date' => ['bail', 'required', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:2999-12-31'],
@@ -407,8 +414,8 @@ class ServiceItemController extends Controller
      */
     private function resolveJobOrderGt(JobOrder $jobOrder, array $config): ?string
     {
-        $primary = $jobOrder->vessel?->grt_numeric;
-        $secondary = $jobOrder->secondaryVessel?->grt_numeric;
+        $primary = $jobOrder->vessel?->effectiveGrtNumeric();
+        $secondary = $jobOrder->secondaryVessel?->effectiveGrtNumeric();
         $combine = ($config['combine_tug_barge'] ?? true) !== false;
 
         if ($primary !== null) {

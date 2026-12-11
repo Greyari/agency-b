@@ -94,12 +94,52 @@ class AgencyVessel extends BaseModel
             return null;
         }
 
-        if (! preg_match('/^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:GT|GRT)?\s*$/i', $grt, $matches)) {
+        if (! preg_match('/^\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:GT|GRT|GR)?\s*$/i', $grt, $matches)) {
             return null;
         }
 
         $normalized = str_replace(',', '', $matches[1]);
 
         return (string) BigDecimal::of($normalized)->toScale(2, RoundingMode::HalfUp);
+    }
+
+    /**
+     * Mengembalikan nilai GR (Gross Ton) numerik efektif kapal: memprioritaskan
+     * kolom `grt_numeric`, lalu jatuh balik mem-parsing string `grt` (termasuk format
+     * penjumlahan tug+barge seperti `"253 + 2834"`).
+     *
+     * @return string|null String desimal `BigDecimal` skala 2 atau `null`
+     */
+    public function effectiveGrtNumeric(): ?string
+    {
+        if ($this->grt_numeric !== null) {
+            return (string) $this->grt_numeric;
+        }
+
+        $parsed = self::parseNumericGrt($this->grt);
+        if ($parsed !== null) {
+            return $parsed;
+        }
+
+        if ($this->grt !== null && str_contains($this->grt, '+')) {
+            $parts = explode('+', $this->grt);
+            $sum = BigDecimal::zero();
+            $found = 0;
+
+            foreach ($parts as $part) {
+                $val = self::parseNumericGrt($part);
+                if ($val === null) {
+                    return null;
+                }
+                $sum = $sum->plus($val);
+                $found++;
+            }
+
+            if ($found > 0) {
+                return (string) $sum->toScale(2, RoundingMode::HalfUp);
+            }
+        }
+
+        return null;
     }
 }

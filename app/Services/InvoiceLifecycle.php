@@ -75,9 +75,13 @@ final class InvoiceLifecycle
             // [Tahap 2] Validasi keberadaan item tagihan, total positif, profil perusahaan, dan rekening bank
             $lines = $locked->lines()->get();
             $itemLines = $lines->whereNotNull('job_order_item_id');
+            $billableLines = $lines->filter(
+                fn ($l) => $l->job_order_item_id !== null
+                    || (in_array($l->line_kind, ['item', 'sub_item', 'handling_fee'], true) && Money::of($l->amount ?? 0)->isPositive()),
+            );
 
-            if ($itemLines->isEmpty()) {
-                $this->fail('lines', 'An invoice needs at least one job sheet item.');
+            if ($billableLines->isEmpty()) {
+                $this->fail('lines', 'An invoice needs at least one billable item.');
             }
 
             $subtotal = Money::sum($lines->pluck('amount'));
@@ -104,23 +108,27 @@ final class InvoiceLifecycle
                 $this->fail('bank_account', "No default bank account for {$locked->currency}. An administrator adds one under Settings, Billing.");
             }
 
-            // [Tahap 3] Kunci item job sheet dan pastikan tidak terjadi over-billing (proforma dikecualikan dari kunci final)
-            $items = $this->billing->lockItems($itemLines->pluck('job_order_item_id')->all());
+            // [Tahap 3] Kunci item job sheet (bila ada) dan pastikan tidak terjadi over-billing
+            $items = $itemLines->isNotEmpty()
+                ? $this->billing->lockItems($itemLines->pluck('job_order_item_id')->all())
+                : collect();
 
-            if ($locked->type === 'proforma') {
-                $sumByItem = [];
-                foreach ($itemLines as $line) {
-                    $sumByItem[$line->job_order_item_id] = ($sumByItem[$line->job_order_item_id] ?? BigDecimal::zero())->plus(Money::of($line->amount));
-                }
-
-                foreach ($sumByItem as $itemId => $amount) {
-                    if ($amount->isGreaterThan(Money::of($items[$itemId]->billing_amount ?? 0))) {
-                        $this->fail('lines', 'These items would be billed for more than their billing amount: '.$items[$itemId]->description.'.');
+            if ($itemLines->isNotEmpty()) {
+                if ($locked->type === 'proforma') {
+                    $sumByItem = [];
+                    foreach ($itemLines as $line) {
+                        $sumByItem[$line->job_order_item_id] = ($sumByItem[$line->job_order_item_id] ?? BigDecimal::zero())->plus(Money::of($line->amount));
                     }
+
+                    foreach ($sumByItem as $itemId => $amount) {
+                        if ($amount->isGreaterThan(Money::of($items[$itemId]->billing_amount ?? 0))) {
+                            $this->fail('lines', 'These items would be billed for more than their billing amount: '.$items[$itemId]->description.'.');
+                        }
+                    }
+                } else {
+                    // This invoice's own lines are in the sum already, because a draft counts.
+                    $this->billing->assertFits($items, [], null, 'lines');
                 }
-            } else {
-                // This invoice's own lines are in the sum already, because a draft counts.
-                $this->billing->assertFits($items, [], null, 'lines');
             }
 
             // [Tahap 4] Sinkronkan qty/unit_price baris, alokasikan nomor (kecuali proforma), dan bekukan snapshot

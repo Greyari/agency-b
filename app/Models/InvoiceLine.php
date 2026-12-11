@@ -103,6 +103,10 @@ class InvoiceLine extends BaseModel
                 return false;
             }
 
+            if (in_array($this->line_kind, ['item', 'sub_item', 'handling_fee'], true)) {
+                return Money::of($this->amount ?? 0)->isNegative();
+            }
+
             return $this->job_order_item_id === null || Money::of($this->amount ?? 0)->isNegative();
         });
     }

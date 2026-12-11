@@ -155,6 +155,7 @@ Route::prefix('v1')->middleware('throttle:api')->group(function () {
         Route::post('invoices/{invoice}/issue', [InvoiceController::class, 'issue'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
         Route::post('invoices/{invoice}/mark-paid', [InvoiceController::class, 'markPaid'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
         Route::post('invoices/{invoice}/revise', [InvoiceController::class, 'revise'])->whereUuid('invoice')->middleware('can_do:invoices.revise');
+        Route::post('invoices/{invoice}/versions', [InvoiceController::class, 'createVersion'])->whereUuid('invoice')->middleware('can_do:invoices.manage');
         Route::get('invoices/{invoice}/payments', [InvoicePaymentController::class, 'index'])->whereUuid('invoice');
         Route::post('invoices/{invoice}/payments', [InvoicePaymentController::class, 'store'])->whereUuid('invoice')->middleware('can_do:invoices.issue');
         Route::delete('invoice-payments/{payment}', [InvoicePaymentController::class, 'destroy'])->whereUuid('payment')->middleware('can_do:invoices.issue');

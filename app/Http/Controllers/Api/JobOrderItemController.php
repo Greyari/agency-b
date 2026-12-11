@@ -263,41 +263,68 @@ class JobOrderItemController extends Controller
         // [Tahap 2] Kunci baris item, hitung harga baru, dan jaga batas anti under-billing
         $item = DB::transaction(function () use ($input, $jobOrderItem) {
             $locked = JobOrderItem::whereKey($jobOrderItem->id)->lockForUpdate()->firstOrFail();
-            // Never changes once the item exists: the catalog item of an item with a job sheet cannot change type (D2).
-            $catalogItem = $locked->service_item_id === null ? null : ServiceItem::find($locked->service_item_id);
-
-            if (array_key_exists('serviceItemId', $input) && ($this->clean($input['serviceItemId']) !== $locked->service_item_id)) {
-                throw $this->invalid('serviceItemId', 'The catalog item of a job sheet item cannot change; delete the item and add it again.');
-            }
-
             $order = JobOrder::with(['vessel', 'secondaryVessel'])->whereKey($locked->job_order_id)->firstOrFail();
             $validated = $this->validated($this->candidate($input, ['formulaParams', ...self::WORK_KEYS, ...self::PRICE_KEYS]), creating: false);
 
+            // Item yang sudah tertaut ke katalog tidak boleh berganti katalog (D2).
+            // Namun item ad-hoc (service_item_id = null) yang belum ditagih boleh ditautkan ke preset Tariff Menu.
+            $catalogItem = $locked->service_item_id === null ? null : ServiceItem::find($locked->service_item_id);
+            $attachingCatalog = false;
+
+            if (array_key_exists('serviceItemId', $input)) {
+                $requestedCatalogId = $this->clean($input['serviceItemId']);
+                if ($requestedCatalogId !== $locked->service_item_id) {
+                    if ($locked->service_item_id !== null || $requestedCatalogId === null) {
+                        throw $this->invalid('serviceItemId', 'The catalog item of a job sheet item cannot change; delete the item and add it again.');
+                    }
+
+                    if ($this->billing->billedByItem([$locked->id])[$locked->id]->isPositive()) {
+                        throw $this->invalid('serviceItemId', 'Cannot attach a catalog item after this row has been billed on an invoice.');
+                    }
+
+                    Validator::make(['serviceItemId' => $requestedCatalogId], [
+                        'serviceItemId' => ['bail', 'required', 'uuid', 'exists:service_items,id'],
+                    ])->validate();
+
+                    $catalogItem = $this->lockedCatalogItem($requestedCatalogId);
+                    $attachingCatalog = true;
+                }
+            }
+
+            $serviceDateForQuote = $validated['serviceDate'] ?? $locked->service_date->format('Y-m-d');
+            $attachedQuote = $attachingCatalog && $catalogItem !== null
+                ? $this->catalog->quote($catalogItem, $order->owner_id, $order->currency, $serviceDateForQuote)
+                : null;
+            $attachedDiscount = $attachingCatalog && $catalogItem !== null
+                ? $this->catalog->discountPct($catalogItem, $order->owner_id, $order->currency, $serviceDateForQuote)
+                : null;
+
             $state = [
                 'qty' => array_key_exists('qty', $validated) ? $this->decimal($validated['qty'], 3) : $locked->qty,
-                'unit_price' => $locked->unit_price,
+                'unit_price' => $attachedQuote !== null ? $attachedQuote['unit_price'] : $locked->unit_price,
                 'cost' => $locked->cost,
                 'cost_currency' => $locked->cost_currency,
                 'cost_original' => $locked->cost_original,
                 'exchange_rate' => $locked->exchange_rate,
-                'fee_pct' => $locked->fee_pct,
-                'discount_pct' => $locked->discount_pct,
+                'fee_pct' => $attachedQuote !== null ? $attachedQuote['fee_pct'] : $locked->fee_pct,
+                'discount_pct' => $attachedQuote !== null ? $attachedDiscount : $locked->discount_pct,
                 'handling_fee_mode' => $locked->handling_fee_mode ?? 'inline',
                 'dock_days_excluded' => array_key_exists('dockDaysExcluded', $validated) ? (int) ($validated['dockDaysExcluded'] ?? 0) : (int) $locked->dock_days_excluded,
                 'formula_params' => array_key_exists('formulaParams', $validated) ? $validated['formulaParams'] : $locked->formula_params,
-                'formula_text' => $locked->formula_text,
-                'billing_amount' => $locked->billing_amount,
-                'billing_overridden' => (bool) $locked->billing_overridden,
-                'price_source' => $locked->price_source->value,
+                'formula_text' => $attachedQuote !== null ? null : $locked->formula_text,
+                'billing_amount' => $attachedQuote !== null ? null : $locked->billing_amount,
+                'billing_overridden' => $attachedQuote !== null ? false : (bool) $locked->billing_overridden,
+                'price_source' => $attachedQuote !== null ? $attachedQuote['source'] : $locked->price_source->value,
                 'price_override_reason' => $locked->price_override_reason,
             ];
             $state = $this->applyPrices($this->behaviour($catalogItem), $state, $this->priceInput($validated), $order, $catalogItem);
 
             $locked->fill([
                 ...$state,
+                ...($attachingCatalog && $catalogItem !== null ? ['service_item_id' => $catalogItem->id] : []),
                 ...array_filter([
                     'description' => $validated['description'] ?? null,
-                    'category_id' => $validated['categoryId'] ?? null,
+                    'category_id' => $validated['categoryId'] ?? ($attachingCatalog && $catalogItem !== null ? $catalogItem->category_id : null),
                     'source' => $validated['source'] ?? null,
                     'service_date' => $validated['serviceDate'] ?? null,
                 ], fn ($value) => $value !== null),
@@ -853,8 +880,8 @@ class JobOrderItemController extends Controller
     private function pricingContext(JobOrder $order, ?ServiceItem $catalogItem, array $state): array
     {
         $config = $catalogItem?->formula_config ?? [];
-        $primary = $order->vessel?->grt_numeric;
-        $secondary = $order->secondaryVessel?->grt_numeric;
+        $primary = $order->vessel?->effectiveGrtNumeric();
+        $secondary = $order->secondaryVessel?->effectiveGrtNumeric();
         $combine = ($config['combine_tug_barge'] ?? true) !== false;
 
         $gt = null;

@@ -44,11 +44,13 @@ class InvoiceController extends Controller
     // ============================================================================
 
     /** Proyeksi kolom minimal job order untuk daftar & detail invoice. */
-    private const JOB_ORDER = 'jobOrder:id,jo_number,vessel_name,secondary_vessel_name,call_type,subject,owner_id,owner_name,currency,status';
+    private const JOB_ORDER = 'jobOrder:id,jo_number,agency_vessel_id,vessel_name,secondary_vessel_name,call_type,subject,owner_id,owner_name,currency,status,eta,etd';
 
     /** Daftar relasi eager-load standar detail invoice. */
     private const WITH = [
         self::JOB_ORDER,
+        'jobOrder.vessel:id,name,flag,grt,grt_numeric,loa_meters,trade_type',
+        'jobOrder.client:id,name,billing_address,contact_name,contact_email,contact_phone',
         'lines.category:id,name',
         'issuer:id,name',
         'lessProforma:id,invoice_number,revision,type,status',
@@ -82,6 +84,9 @@ class InvoiceController extends Controller
             'lines.*.parentLineId' => ['bail', 'nullable', 'uuid'],
             'lines.*.parentIndex' => ['nullable', 'integer', 'min:0'],
             'lines.*.description' => ['nullable', 'string', 'max:2000', self::CLEAN_TEXT],
+            'lines.*.qty' => ['nullable', 'numeric', 'min:0', 'max:999999999.999', 'decimal:0,3'],
+            'lines.*.unitPrice' => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'],
+            'lines.*.categoryId' => ['bail', 'nullable', 'uuid', 'exists:invoice_line_categories,id'],
             'lines.*.amount' => ['nullable', 'numeric', 'min:-9999999999999.99', 'max:9999999999999.99', 'decimal:0,2'],
             'lines.*.percent' => ['nullable', 'numeric', 'gt:0', 'max:100', 'decimal:0,2'],
         ];
@@ -194,12 +199,13 @@ class InvoiceController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction']);
+        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction', 'manualInvoiceNumber']);
 
         $data = $request->validate([
             'jobOrderId' => ['bail', 'required', 'uuid', Rule::exists('job_orders', 'id')->whereNull('deleted_at')],
             'type' => ['required', Rule::in(Invoice::TYPES)],
             'invoiceDate' => self::DATE,
+            'manualInvoiceNumber' => ['nullable', 'string', 'max:100', self::CLEAN_TEXT],
             'lessProformaId' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:invoices,id'],
             'advanceDeduction' => ['bail', 'sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'],
             'notes' => ['nullable', 'string', 'max:5000', self::CLEAN_TEXT],
@@ -214,6 +220,7 @@ class InvoiceController extends Controller
             [
                 'type' => $data['type'],
                 'invoice_date' => $data['invoiceDate'] ?? null,
+                'invoice_number' => $data['manualInvoiceNumber'] ?? null,
                 'less_proforma_id' => $data['lessProformaId'] ?? null,
                 'advance_deduction' => $data['advanceDeduction'] ?? null,
                 'notes' => $data['notes'] ?? null,
@@ -234,13 +241,14 @@ class InvoiceController extends Controller
      */
     public function update(Request $request, Invoice $invoice): JsonResponse
     {
-        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction']);
+        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction', 'manualInvoiceNumber']);
 
         $linesSent = array_key_exists('lines', $request->all());
 
         $data = $request->validate([
             'type' => ['sometimes', 'required', Rule::in(Invoice::TYPES)],
             'invoiceDate' => ['sometimes', ...self::DATE],
+            'manualInvoiceNumber' => ['sometimes', 'nullable', 'string', 'max:100', self::CLEAN_TEXT],
             'lessProformaId' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:invoices,id'],
             'advanceDeduction' => ['bail', 'sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'],
             'notes' => ['sometimes', 'nullable', 'string', 'max:5000', self::CLEAN_TEXT],
@@ -257,6 +265,7 @@ class InvoiceController extends Controller
         foreach ([
             'type' => 'type',
             'invoiceDate' => 'invoice_date',
+            'manualInvoiceNumber' => 'invoice_number',
             'lessProformaId' => 'less_proforma_id',
             'advanceDeduction' => 'advance_deduction',
             'notes' => 'notes',
@@ -333,6 +342,45 @@ class InvoiceController extends Controller
         return response()->json(['data' => $this->serializeInvoice($this->lifecycle->revise($invoice, $data['reason'], $request->user()))], 201);
     }
 
+    /**
+     * Membuat versi baru (`v2`, `v3`, ...) dari invoice yang ada untuk kunjungan kapal yang sama
+     * dengan menyimpan snapshot baris terbaru secara langsung (`POST /invoices/{invoice}/versions`).
+     */
+    public function createVersion(Request $request, Invoice $invoice): JsonResponse
+    {
+        $this->blankToNull($request, ['invoiceDate', 'notes', 'lessProformaId', 'advanceDeduction', 'manualInvoiceNumber']);
+
+        $data = $request->validate([
+            'type' => ['sometimes', 'required', Rule::in(Invoice::TYPES)],
+            'invoiceDate' => ['sometimes', ...self::DATE],
+            'manualInvoiceNumber' => ['sometimes', 'nullable', 'string', 'max:100', self::CLEAN_TEXT],
+            'lessProformaId' => ['bail', 'sometimes', 'nullable', 'uuid', 'exists:invoices,id'],
+            'advanceDeduction' => ['bail', 'sometimes', 'nullable', 'numeric', 'min:0', 'max:9999999999999.99', 'decimal:0,2'],
+            'notes' => ['sometimes', 'nullable', 'string', 'max:5000', self::CLEAN_TEXT],
+            ...self::lineRules(),
+        ]);
+
+        $newVersion = $this->drafts->createVersion(
+            $invoice,
+            [
+                'type' => $data['type'] ?? $invoice->type,
+                'invoice_date' => array_key_exists('invoiceDate', $data) ? $data['invoiceDate'] : $invoice->invoice_date?->format('Y-m-d'),
+                'invoice_number' => array_key_exists('manualInvoiceNumber', $data) ? $data['manualInvoiceNumber'] : $invoice->invoice_number,
+                'less_proforma_id' => array_key_exists('lessProformaId', $data) ? $data['lessProformaId'] : $invoice->less_proforma_id,
+                'advance_deduction' => array_key_exists('advanceDeduction', $data) ? $data['advanceDeduction'] : $invoice->advance_deduction,
+                'notes' => array_key_exists('notes', $data) ? $data['notes'] : $invoice->notes,
+            ],
+            $data['lines'],
+            $request->user()?->name,
+        );
+
+        return response()->json(['data' => [
+            ...$this->serializeInvoice($newVersion),
+            'bank_account' => $newVersion->issue_snapshot['bank'] ?? null,
+            'revisions' => $this->revisions($newVersion),
+        ]], 201);
+    }
+
     // ============================================================================
     // 5. HELPER RIWAYAT REVISI & NORMALISASI INPUT (PRIVATE HELPERS)
     // ============================================================================
@@ -376,11 +424,36 @@ class InvoiceController extends Controller
      */
     private function revisions(Invoice $invoice): array
     {
-        $columns = ['id', 'invoice_number', 'revision', 'status', 'void_reason', 'voided_at', 'issued_at'];
+        $columns = ['id', 'invoice_number', 'revision', 'revises_invoice_id', 'status', 'void_reason', 'voided_at', 'issued_at'];
 
-        $rows = $invoice->invoice_number === null
-            ? collect([$invoice])
-            : Invoice::where('invoice_number', $invoice->invoice_number)->orderBy('revision')->get($columns);
+        if ($invoice->invoice_number !== null) {
+            $rows = Invoice::where('invoice_number', $invoice->invoice_number)->orderBy('revision')->get($columns);
+        } else {
+            // Telusuri rantai versi `revises_invoice_id` pada job order yang sama agar v1, v2, v3 selalu tampil utuh.
+            $allInJobOrder = Invoice::where('job_order_id', $invoice->job_order_id)->get($columns)->keyBy('id');
+            $root = $invoice;
+            $guard = 0;
+            while ($root->revises_invoice_id !== null && $allInJobOrder->has($root->revises_invoice_id) && $guard < 50) {
+                $root = $allInJobOrder->get($root->revises_invoice_id);
+                $guard++;
+            }
+
+            $chain = collect([$root]);
+            $visited = [$root->id => true];
+            $frontier = [$root->id];
+            while ($frontier !== []) {
+                $next = [];
+                foreach ($allInJobOrder as $candidate) {
+                    if ($candidate->revises_invoice_id !== null && in_array($candidate->revises_invoice_id, $frontier, true) && ! isset($visited[$candidate->id])) {
+                        $visited[$candidate->id] = true;
+                        $chain->push($candidate);
+                        $next[] = $candidate->id;
+                    }
+                }
+                $frontier = $next;
+            }
+            $rows = $chain->sortBy('revision')->values();
+        }
 
         return $rows->map(fn (Invoice $row) => [
             'id' => $row->id,

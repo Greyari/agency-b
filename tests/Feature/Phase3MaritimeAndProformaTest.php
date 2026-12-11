@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\ServicePricingType;
+use App\Models\AgencyVessel;
 use App\Models\BankAccount;
 use App\Models\Client;
 use App\Models\Invoice;
@@ -322,5 +323,59 @@ final class Phase3MaritimeAndProformaTest extends TestCase
         // 1 * 1,993 * 0.141 * 80% = 224.8104 => 224.81
         $this->assertSame('224.81', $updated['billing_amount']);
         $this->assertStringContainsString('x 80% (10d)', (string) $updated['formula_text']);
+    }
+
+    public function test_price_quote_and_ad_hoc_attach_auto_resolve_vessel_gr_from_string_fallback(): void
+    {
+        $vessel = AgencyVessel::create([
+            'name' => 'MV STRING GR',
+            'flag' => 'MY',
+            'grt' => '1,676 GT',
+            'grt_numeric' => null,
+            'trade_type' => 'foreign',
+            'is_active' => true,
+        ]);
+
+        $jo = $this->postJson('/api/v1/job-orders', [
+            'vesselName' => $vessel->name,
+            'callType' => 'in_out',
+            'status' => 'departed',
+            'currency' => 'USD',
+        ])->assertCreated()->json('data');
+
+        $portdues = ServiceItem::create([
+            'category_id' => $this->harbourCat->id,
+            'code' => 'PORT-DUES-FALLBACK',
+            'name' => 'Port Dues (10 Days)',
+            'pricing_type' => ServicePricingType::GtBlockRate,
+            'unit' => 'period',
+            'formula_config' => ['rate_per_gt' => '0.11', 'period_days' => 10],
+            'is_active' => true,
+        ]);
+
+        // CamelCase params from RowInspectorDrawer + string GR fallback: 1 * 1676 * 0.11 = 184.36
+        $quote = $this->getJson(
+            "/api/v1/service-items/{$portdues->id}/price-quote?jobOrderId={$jo['id']}&serviceDate=2026-08-14"
+        )->assertOk()->json('data');
+        $this->assertSame('1676.00', $quote['resolved_gt']);
+        $this->assertSame('184.36', $quote['billing_amount']);
+        $this->assertStringContainsString('1 x 1,676 GR (Gross Ton) x USD 0.11 x 100% (10d)', (string) $quote['formula_text']);
+
+        // Creating an ad-hoc row then attaching PORT-DUES via PUT recomputes automatically using vessel GR.
+        $adHoc = $this->postJson("/api/v1/job-orders/{$jo['id']}/items", [
+            'description' => 'Portdues manual placeholder',
+            'categoryId' => $this->harbourCat->id,
+            'source' => 'contract',
+            'serviceDate' => '2026-08-14',
+            'qty' => 1,
+        ])->assertCreated()->json('data');
+        $this->assertNull($adHoc['billing_amount']);
+
+        $attached = $this->putJson("/api/v1/job-order-items/{$adHoc['id']}", [
+            'serviceItemId' => $portdues->id,
+        ])->assertOk()->json('data');
+        $this->assertSame($portdues->id, $attached['service_item_id']);
+        $this->assertSame('184.36', $attached['billing_amount']);
+        $this->assertStringContainsString('1,676 GR (Gross Ton)', (string) $attached['formula_text']);
     }
 }
